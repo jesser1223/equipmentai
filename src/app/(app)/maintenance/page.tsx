@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Plus } from "lucide-react";
+import { EmptyState, LoadingRows, Notice, PageHeader } from "@/components/ui/page";
+import { Plus, Wrench } from "lucide-react";
 import { Modal } from "@/components/ui/modal";
 
 type MaintenanceRecord = {
@@ -67,28 +68,35 @@ export default function MaintenancePage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold">Maintenance</h1>
-          <p className="text-sm text-muted-foreground">Service history and upcoming work</p>
-        </div>
-        <button
-          onClick={() => setModalOpen(true)}
-          className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground"
-        >
-          <Plus className="h-4 w-4" /> Add Record
-        </button>
-      </div>
+      <PageHeader
+        title="Maintenance"
+        description="Service history for every machine, and when the next service is due."
+        actions={
+          <button
+            onClick={() => setModalOpen(true)}
+            className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground hover:opacity-90"
+          >
+            <Plus className="h-4 w-4" /> Add service record
+          </button>
+        }
+      />
 
-      {toast && <div className="rounded-lg bg-emerald-500/15 px-4 py-2 text-sm text-emerald-400">{toast}</div>}
+      {toast && <Notice message={toast} onClose={() => setToast("")} />}
 
-      <div className="overflow-hidden rounded-xl border border-border bg-card">
+      <div className="overflow-x-auto rounded-xl border border-border bg-card">
         {loading ? (
-          <div className="p-8 text-center text-sm text-muted-foreground">Loading…</div>
+          <LoadingRows />
         ) : records.length === 0 ? (
-          <div className="p-8 text-center text-sm text-muted-foreground">No maintenance records yet.</div>
+          <EmptyState
+            icon={Wrench}
+            title="No service records yet"
+            description={equipment.length ? "Log oil changes, repairs and inspections so you always know when each machine is next due." : "Add your machines on the Equipment page first, then log their service here."}
+            action={equipment.length ? "Add service record" : "Go to Equipment"}
+            href={equipment.length ? undefined : "/equipment"}
+            onAction={equipment.length ? () => setModalOpen(true) : undefined}
+          />
         ) : (
-          <table className="w-full text-sm">
+          <table className="w-full min-w-[720px] text-sm">
             <thead className="border-b border-border text-left text-xs uppercase tracking-wider text-muted-foreground">
               <tr>
                 <th className="px-4 py-3">Date</th>
@@ -100,7 +108,7 @@ export default function MaintenancePage() {
             </thead>
             <tbody className="divide-y divide-border">
               {records.map((r) => (
-                <tr key={r.id} className="hover:bg-white/5">
+                <tr key={r.id} className="hover:bg-foreground/5">
                   <td className="px-4 py-3">{new Date(r.serviceDate).toLocaleDateString()}</td>
                   <td className="px-4 py-3">{r.equipment?.name} ({r.equipment?.unitNumber})</td>
                   <td className="px-4 py-3">{r.category}</td>

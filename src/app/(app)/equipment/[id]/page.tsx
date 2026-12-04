@@ -295,7 +295,7 @@ export default function EquipmentProfilePage() {
         {eq.jobs?.length ? (
           <div className="mt-3 space-y-2 text-sm">
             {eq.jobs.map((job: any) => (
-              <Link key={job.id} href="/schedule" className="block rounded border border-border px-3 py-2 hover:bg-white/5">
+              <Link key={job.id} href="/schedule" className="block rounded border border-border px-3 py-2 hover:bg-foreground/5">
                 <div className="flex justify-between gap-2">
                   <span>{job.title}</span>
                   <span>{job.status}</span>

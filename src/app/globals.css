@@ -48,6 +48,69 @@
   }
 }
 
+/* ---------- Logged-in app only ----------
+   Everything below is scoped to .app-shell, so the public marketing pages look exactly as before. */
+
+/* The app header has its own theme switch; hide the floating one inside the app. */
+body:has(.app-shell) > button[aria-label="Toggle theme"] {
+  display: none;
+}
+
+/* Light mode for the app (dark stays the default). */
+html:not(.dark) .app-shell {
+  --color-background: #f4f6f9;
+  --color-foreground: #0f172a;
+  --color-card: #ffffff;
+  --color-card-foreground: #0f172a;
+  --color-border: #e2e8f0;
+  --color-accent: #0891b2;
+  --color-accent-foreground: #ffffff;
+  --color-muted: #475569;
+  --color-muted-foreground: #64748b;
+  --color-success: #059669;
+  --color-warning: #b45309;
+  --color-danger: #dc2626;
+  --color-sidebar: #ffffff;
+  color-scheme: light;
+}
+html:not(.dark) .app-shell .text-emerald-400 { color: #047857; }
+html:not(.dark) .app-shell .text-red-400 { color: #dc2626; }
+html:not(.dark) .app-shell .text-amber-400 { color: #b45309; }
+html:not(.dark) .app-shell .text-cyan-400 { color: #0e7490; }
+html:not(.dark) .app-shell .text-slate-400 { color: #475569; }
+html:not(.dark) .app-shell .text-amber-100 { color: #78350f; }
+html:not(.dark) .app-shell .shadow-2xl,
+html:not(.dark) .app-shell .shadow-lg { --tw-shadow-color: rgb(15 23 42 / 0.08); }
+
+.dark .app-shell {
+  color-scheme: dark;
+}
+
+/* Tables scroll sideways on phones instead of squashing. */
+.app-shell table {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Form fields: consistent focus ring and readable size on phones (prevents iOS zoom). */
+.app-shell input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="range"]),
+.app-shell select,
+.app-shell textarea {
+  outline: none;
+}
+.app-shell input:not([type="checkbox"]):not([type="radio"]):focus-visible,
+.app-shell select:focus-visible,
+.app-shell textarea:focus-visible {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 40%, transparent);
+  border-color: color-mix(in srgb, var(--color-accent) 60%, transparent);
+}
+@media (max-width: 640px) {
+  .app-shell input:not([type="checkbox"]):not([type="radio"]),
+  .app-shell select,
+  .app-shell textarea {
+    font-size: 16px;
+  }
+}
+
 /* Leaflet dark mode adjustments */
 .dark .leaflet-container {
   background: #0f172a;

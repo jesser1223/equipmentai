@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Pencil, Trash2 } from "lucide-react";
+import { Pencil, Plus, Search, Trash2, Users, X } from "lucide-react";
+import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader } from "@/components/ui/page";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Modal } from "@/components/ui/modal";
 
@@ -20,11 +21,19 @@ export default function CustomersPage() {
   const [toDelete, setToDelete] = useState<any>(null);
   const [deleting, setDeleting] = useState(false);
 
+  const [formOpen, setFormOpen] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const load = async () => {
-    const res = await fetch("/api/customers");
-    const data = await res.json();
-    setCustomers(Array.isArray(data) ? data : []);
-    setLoading(false);
+    try {
+      const res = await fetch("/api/customers");
+      const data = await res.json();
+      setLoadError(!res.ok);
+      setCustomers(Array.isArray(data) ? data : []);
+    } catch {
+      setLoadError(true);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => { load(); }, []);
@@ -55,6 +64,7 @@ export default function CustomersPage() {
     }
     setForm(emptyForm);
     setEditing(null);
+    setFormOpen(false);
     showToast(editing ? "Customer updated" : "Customer added");
     load();
   };
@@ -104,11 +114,28 @@ export default function CustomersPage() {
 
   return (
     <div className="space-y-6">
-      <h1 className="text-2xl font-semibold">Customers</h1>
-      {toast && <div className="rounded-lg bg-emerald-500/15 px-4 py-2 text-sm text-emerald-400">{toast}</div>}
-      {error && !toDelete && <div className="rounded-lg bg-danger/15 px-4 py-2 text-sm text-danger">{error}</div>}
+      <PageHeader
+        title="Customers"
+        description="Everyone you quote, schedule and invoice, with their full history."
+        actions={
+          !(formOpen || editing) && (
+            <button onClick={() => setFormOpen(true)} className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground hover:opacity-90">
+              <Plus className="h-4 w-4" /> Add customer
+            </button>
+          )
+        }
+      />
+      {toast && <Notice message={toast} onClose={() => setToast("")} />}
+      {error && !toDelete && <Notice message={error} tone="error" onClose={() => setError("")} />}
 
+      {(formOpen || editing) && (
       <form onSubmit={save} className="grid gap-3 rounded-xl border border-border bg-card p-4 sm:grid-cols-2">
+        <div className="flex items-center justify-between sm:col-span-2">
+          <h2 className="text-sm font-semibold">{editing ? `Edit ${editing.name}` : "New customer"}</h2>
+          <button type="button" onClick={() => { setEditing(null); setForm(emptyForm); setFormOpen(false); }} className="rounded-lg p-1 hover:bg-foreground/5" aria-label="Close form">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
         <Field label="Name *" value={form.name} onChange={(v) => setForm({ ...form, name: v })} />
         <Field label="Company" value={form.company} onChange={(v) => setForm({ ...form, company: v })} />
         <Field label="Email" value={form.email} onChange={(v) => setForm({ ...form, email: v })} />
@@ -119,28 +146,36 @@ export default function CustomersPage() {
           <button disabled={saving} className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground disabled:opacity-50">
             {saving ? "Saving…" : editing ? "Save changes" : "Add customer"}
           </button>
-          {editing && (
-            <button type="button" onClick={() => { setEditing(null); setForm(emptyForm); }} className="rounded-lg border border-border px-4 py-2 text-sm">
-              Cancel
-            </button>
-          )}
+          <button type="button" onClick={() => { setEditing(null); setForm(emptyForm); setFormOpen(false); }} className="rounded-lg border border-border px-4 py-2 text-sm hover:bg-foreground/5">
+            Cancel
+          </button>
         </div>
       </form>
+      )}
 
-      <input
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        placeholder="Search customers"
-        className="w-full max-w-md rounded-lg border border-border bg-card px-3 py-2 text-sm"
-      />
+      <div className="relative w-full max-w-md">
+        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+        <input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="Search customers"
+          className="w-full rounded-lg border border-border bg-card py-2 pl-9 pr-3 text-sm"
+        />
+      </div>
 
-      <div className="overflow-hidden rounded-xl border border-border bg-card">
+      <div className="overflow-x-auto rounded-xl border border-border bg-card">
         {loading ? (
-          <div className="p-6 text-sm text-muted-foreground">Loading…</div>
+          <LoadingRows />
+        ) : loadError ? (
+          <ErrorState message="We couldn't load your customers." onRetry={load} />
         ) : filtered.length === 0 ? (
-          <div className="p-6 text-sm text-muted-foreground">No customers found.</div>
+          customers.length === 0 ? (
+            <EmptyState icon={Users} title="No customers yet" description="Add the people and companies you work for. You'll pick them when you quote, schedule and invoice." action="Add customer" onAction={() => setFormOpen(true)} />
+          ) : (
+            <div className="p-8 text-center text-sm text-muted-foreground">No customers match your search.</div>
+          )
         ) : (
-          <table className="w-full text-sm">
+          <table className="w-full min-w-[640px] text-sm">
             <thead className="border-b border-border text-left text-xs uppercase text-muted-foreground">
               <tr>
                 <th className="px-4 py-3">Customer</th>
@@ -165,7 +200,7 @@ export default function CustomersPage() {
                   <td className="px-4 py-3 text-right">
                     <div className="flex justify-end gap-2">
                       <button onClick={() => openHistory(customer.id)} className="text-xs text-accent">History</button>
-                      <button onClick={() => { setEditing(customer); setForm({ name: customer.name || "", company: customer.company || "", email: customer.email || "", phone: customer.phone || "", address: customer.address || "", notes: customer.notes || "" }); }} className="text-muted-foreground hover:text-foreground" aria-label={`Edit ${customer.name}`}><Pencil className="h-4 w-4" /></button>
+                      <button onClick={() => { setEditing(customer); setForm({ name: customer.name || "", company: customer.company || "", email: customer.email || "", phone: customer.phone || "", address: customer.address || "", notes: customer.notes || "" }); window.scrollTo({ top: 0, behavior: "smooth" }); }} className="text-muted-foreground hover:text-foreground" aria-label={`Edit ${customer.name}`}><Pencil className="h-4 w-4" /></button>
                       <button onClick={() => archive(customer, !customer.archivedAt)} className="text-xs text-muted-foreground">{customer.archivedAt ? "Restore" : "Archive"}</button>
                       {!customer.archivedAt && (
                         <button onClick={() => { setError(""); setToDelete(customer); }} className="text-muted-foreground hover:text-danger" aria-label={`Delete ${customer.name}`}><Trash2 className="h-4 w-4" /></button>

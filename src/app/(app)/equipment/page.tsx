@@ -2,7 +2,8 @@
 
 import { Fragment, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Plus, Search, Trash2, Pencil } from "lucide-react";
+import { Plus, Search, Trash2, Pencil, Truck } from "lucide-react";
+import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader, toneOf } from "@/components/ui/page";
 import { Modal } from "@/components/ui/modal";
 import { EquipmentForm } from "@/components/equipment-form";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -63,14 +64,17 @@ export default function EquipmentPage() {
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  const [loadError, setLoadError] = useState(false);
   const load = async () => {
     setLoading(true);
     try {
       const res = await fetch("/api/equipment");
       const data = await res.json();
+      setLoadError(!res.ok);
       setItems(Array.isArray(data) ? data : []);
     } catch {
       setItems([]);
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
@@ -247,18 +251,18 @@ export default function EquipmentPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold">Equipment</h1>
-          <p className="text-sm text-muted-foreground">Manage fleet assets, rates, and status</p>
-        </div>
-        <button
-          onClick={() => setModalOpen(true)}
-          className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground"
-        >
-          <Plus className="h-4 w-4" /> Add Equipment
-        </button>
-      </div>
+      <PageHeader
+        title="Equipment"
+        description="Your machines, their rates, hour meters and service status."
+        actions={
+          <button
+            onClick={() => setModalOpen(true)}
+            className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground hover:opacity-90"
+          >
+            <Plus className="h-4 w-4" /> Add equipment
+          </button>
+        }
+      />
 
       <div className="relative max-w-sm">
         <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -270,17 +274,27 @@ export default function EquipmentPage() {
         />
       </div>
 
-      {toast && (
-        <div className="rounded-lg bg-emerald-500/15 px-4 py-2 text-sm text-emerald-400">{toast}</div>
-      )}
+      {toast && <Notice message={toast} tone={toneOf(toast)} onClose={() => setToast("")} />}
 
-      <div className="overflow-hidden rounded-xl border border-border bg-card">
+      <div className="overflow-x-auto rounded-xl border border-border bg-card">
         {loading ? (
-          <div className="p-8 text-center text-sm text-muted-foreground">Loading…</div>
+          <LoadingRows />
+        ) : loadError ? (
+          <ErrorState message="We couldn't load your equipment." onRetry={load} />
         ) : filtered.length === 0 ? (
-          <div className="p-8 text-center text-sm text-muted-foreground">No equipment found. Add one to get started.</div>
+          items.length === 0 ? (
+            <EmptyState
+              icon={Truck}
+              title="Add your first machine"
+              description="Enter each machine with its hourly rate. Jobs, quotes, invoices and the AI assistant all use these rates."
+              action="Add equipment"
+              onAction={() => setModalOpen(true)}
+            />
+          ) : (
+            <div className="p-8 text-center text-sm text-muted-foreground">No equipment matches your search.</div>
+          )
         ) : (
-          <table className="w-full text-sm">
+          <table className="w-full min-w-[900px] text-sm">
             <thead className="border-b border-border text-left text-xs uppercase tracking-wider text-muted-foreground">
               <tr>
                 <th className="px-4 py-3">Name</th>
@@ -298,7 +312,7 @@ export default function EquipmentPage() {
               {filtered.map((eq) => (
                 <Fragment key={eq.id}>
                 <tr
-                  className="cursor-pointer hover:bg-white/5"
+                  className="cursor-pointer hover:bg-foreground/5"
                   onClick={() => { window.location.href = `/equipment/${eq.id}`; }}
                 >
                   <td className="px-4 py-3 font-medium">
@@ -349,7 +363,7 @@ export default function EquipmentPage() {
                           setEditing(eq);
                           setModalOpen(true);
                         }}
-                        className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-white/5"
+                        className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5"
                         aria-label={`Edit ${eq.name}`}
                       >
                         <Pencil className="mr-1 inline h-3.5 w-3.5" /> Edit

@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { FileText, Pencil, Plus, Trash2 } from "lucide-react";
+import { EmptyState, ErrorState, LoadingRows, PageHeader } from "@/components/ui/page";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Modal } from "@/components/ui/modal";
 
@@ -122,8 +123,10 @@ export default function InvoicesPage() {
 
   const editSubtotal = editLines.reduce((sum, line) => sum + (Number(line.quantity) || 0) * (Number(line.rate) || 0), 0);
 
+  const [loadError, setLoadError] = useState(false);
   const load = async () => {
     setLoading(true);
+    try {
     const [inv, cust, jobRes, eqRes, settingsRes, supplyRes] = await Promise.all([
       fetch("/api/invoices").then((r) => r.json()),
       fetch("/api/customers").then((r) => r.json()),
@@ -138,7 +141,12 @@ export default function InvoicesPage() {
     setEquipmentList(Array.isArray(eqRes) ? eqRes : []);
     setSupplies(Array.isArray(supplyRes) ? supplyRes.filter((item: any) => item.active !== false) : []);
     if (settingsRes?.taxRate != null) setTaxRate(Number(settingsRes.taxRate));
-    setLoading(false);
+    setLoadError(!Array.isArray(inv));
+    } catch {
+      setLoadError(true);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => { load(); }, []);
@@ -241,28 +249,41 @@ export default function InvoicesPage() {
   };
 
   const outstanding = invoices
-    .filter((i) => i.status !== "Void" && i.status !== "Paid")
+    .filter((i) => i.status !== "Void" && i.status !== "Paid" && i.status !== "Draft")
     .reduce((s, i) => s + Math.max(0, i.total - i.amountPaid), 0);
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold">Invoices</h1>
-          <p className="text-sm text-muted-foreground">Outstanding: ${outstanding.toFixed(2)}</p>
-        </div>
-        <div className="flex gap-2">
-          <button onClick={() => setShowForm(true)} className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground">
-            <Plus className="h-4 w-4" /> Create Invoice
+      <PageHeader
+        title="Invoices"
+        description="Bill completed work, record payments and keep track of who owes you."
+        actions={
+          <button onClick={() => setShowForm(true)} className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground hover:opacity-90">
+            <Plus className="h-4 w-4" /> Create invoice
           </button>
+        }
+      />
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+        <div className="rounded-xl border border-border bg-card p-4">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Outstanding</p>
+          <p className="mt-1 text-xl font-bold tabular-nums">{new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD" }).format(outstanding)}</p>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-4">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Unpaid invoices</p>
+          <p className="mt-1 text-xl font-bold tabular-nums">{invoices.filter((i) => !["Paid", "Void", "Draft"].includes(i.status)).length}</p>
+        </div>
+        <div className="col-span-2 rounded-xl border border-border bg-card p-4 sm:col-span-1">
+          <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Drafts to review</p>
+          <p className="mt-1 text-xl font-bold tabular-nums">{invoices.filter((i) => i.status === "Draft").length}</p>
         </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-4">
-        <span className="text-sm text-muted-foreground">Generate from job:</span>
-        <select value={genJobId} onChange={(e) => setGenJobId(e.target.value)} className="rounded-lg border border-border bg-background px-3 py-2 text-sm">
+        <span className="text-sm text-muted-foreground">Start from a job:</span>
+        <select value={genJobId} onChange={(e) => setGenJobId(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm sm:flex-none">
           <option value="">Select job</option>
-          {jobs.map((j) => (
+          {jobs.filter((j) => !j.invoice).map((j) => (
             <option key={j.id} value={j.id}>{j.title} – {j.customer?.name}</option>
           ))}
         </select>
@@ -295,7 +316,7 @@ export default function InvoicesPage() {
       {showForm && (
         <Modal open={showForm} onClose={() => setShowForm(false)} title="Generate Invoice">
           <p className="mb-2 text-xs text-muted-foreground">Enter the work completed to calculate your invoice.</p>
-          <div className="mb-4 h-1 w-full rounded bg-white/10">
+          <div className="mb-4 h-1 w-full rounded bg-foreground/10">
             <div className="h-1 rounded bg-accent" style={{ width: `${(wizardStep / 3) * 100}%` }} />
           </div>
           <p className="mb-4 text-[11px] uppercase tracking-wide text-muted-foreground">Step {wizardStep} of 3</p>
@@ -434,11 +455,17 @@ export default function InvoicesPage() {
         </Modal>
       )}
 
-      <div className="overflow-hidden rounded-xl border border-border bg-card">
-        {loading ? <div className="p-8 text-center text-sm text-muted-foreground">Loading…</div> : invoices.length === 0 ? (
-          <div className="p-8 text-center text-sm text-muted-foreground">No invoices yet.</div>
+      <div className="overflow-x-auto rounded-xl border border-border bg-card">
+        {loading ? <LoadingRows /> : loadError ? <ErrorState message="We couldn't load your invoices." onRetry={load} /> : invoices.length === 0 ? (
+          <EmptyState
+            icon={FileText}
+            title="No invoices yet"
+            description="Finish a job on the Schedule page to create a draft invoice from its hours, or create one here. The AI assistant can also do it: “Finish the Smith job, we worked 6 hours”."
+            action="Create invoice"
+            onAction={() => setShowForm(true)}
+          />
         ) : (
-          <table className="w-full min-w-[600px] text-sm">
+          <table className="w-full min-w-[760px] text-sm">
             <thead className="border-b border-border text-left text-xs uppercase text-muted-foreground">
               <tr>
                 <th className="px-4 py-3">Number</th>
@@ -452,7 +479,7 @@ export default function InvoicesPage() {
             <tbody className="divide-y divide-border">
               {invoices.map((inv) => (
                 <>
-                <tr key={inv.id} className="hover:bg-white/5">
+                <tr key={inv.id} className="hover:bg-foreground/5">
                   <td className="px-4 py-3 font-medium">{inv.number}</td>
                   <td className="px-4 py-3">{inv.customer?.name}</td>
                   <td className="px-4 py-3">${inv.total.toFixed(2)}</td>
@@ -522,7 +549,7 @@ export default function InvoicesPage() {
                     {inv.status !== "Void" && (
                       <button
                         onClick={() => openEdit(inv)}
-                        className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-white/5"
+                        className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5"
                       >
                         <Pencil className="mr-1 inline h-3.5 w-3.5" /> Edit
                       </button>
@@ -571,7 +598,7 @@ export default function InvoicesPage() {
                                     setReceiptTo(inv.customer?.email || "");
                                     setReceiptError("");
                                   }}
-                                  className="rounded-lg border border-border px-3 py-1.5 text-xs text-accent hover:bg-white/5"
+                                  className="rounded-lg border border-border px-3 py-1.5 text-xs text-accent hover:bg-foreground/5"
                                 >
                                   Email receipt
                                 </button>

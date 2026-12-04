@@ -4,6 +4,7 @@ import { blockedOrganizationResponse } from "@/lib/access-guard";
 import { prisma } from "@/lib/prisma";
 import { quoteTaxAmount, quoteTotal, normalizeTaxRate } from "@/lib/quotes";
 import { normalizeQuoteLines } from "@/lib/quote-lines";
+import { allocateQuoteNumber } from "@/lib/numbering";
 
 export async function GET() {
   const session = await auth();
@@ -29,8 +30,7 @@ export async function POST(req: Request) {
 
   try {
     const body = await req.json();
-    const count = await prisma.quote.count({ where: { organizationId: orgId } });
-    const number = `Q-${String(count + 1).padStart(4, "0")}`;
+    const number = await allocateQuoteNumber(prisma, orgId);
 
     const lines = await normalizeQuoteLines(orgId, body.lines || []);
     const subtotal = Math.round(lines.reduce((sum, l) => sum + l.amount, 0) * 100) / 100;

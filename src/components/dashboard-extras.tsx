@@ -22,7 +22,7 @@ export function DashboardExtras() {
           <h3 className="mb-2 text-sm font-semibold">Today’s Jobs</h3>
           <div className="space-y-2">
             {data.todayJobs.map((j: any) => (
-              <Link key={j.id} href="/schedule" className="block rounded-lg border border-border/60 p-2 text-sm hover:bg-white/5">
+              <Link key={j.id} href="/schedule" className="block rounded-lg border border-border/60 p-2 text-sm hover:bg-foreground/5">
                 <div className="font-medium">{j.title}</div>
                 <div className="text-xs text-muted-foreground">
                   {j.customer || "No customer"} · {j.equipment || "Unassigned"} · {j.status}

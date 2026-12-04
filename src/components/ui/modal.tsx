@@ -29,7 +29,7 @@ export function Modal({
       <div className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-border bg-card shadow-2xl">
         <div className="flex items-center justify-between border-b border-border px-6 py-4">
           <h2 className="text-lg font-semibold">{title}</h2>
-          <button onClick={onClose} className="rounded-lg p-1 hover:bg-white/10">
+          <button onClick={onClose} className="rounded-lg p-1 hover:bg-foreground/10">
             <X className="h-5 w-5" />
           </button>
         </div>

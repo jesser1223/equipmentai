@@ -3,6 +3,7 @@ import { auth } from "@/auth";
 import { blockedOrganizationResponse } from "@/lib/access-guard";
 import { prisma } from "@/lib/prisma";
 import { calculateJobCharges } from "@/lib/job-billing";
+import { allocateInvoiceNumber } from "@/lib/numbering";
 
 export async function POST(_: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
@@ -36,17 +37,20 @@ export async function POST(_: Request, { params }: { params: Promise<{ id: strin
       }))
     : [];
 
-  if (job.equipmentId && job.quotedEquipmentRate == null) {
+  // Jobs booked from a quote keep the quoted rate; jobs booked directly use the
+  // machine's saved hourly rate. Never invent a rate: stop if neither exists.
+  const equipmentRate = job.quotedEquipmentRate ?? (job.equipment?.hourlyRate || null);
+  if (job.equipmentId && !equipmentRate) {
     return NextResponse.json({
-      error: "Cannot create draft. This job has no saved quoted equipment rate. Historical pricing was not stored.",
-      missing: ["quoted equipment rate"],
+      error: `Cannot create draft. ${job.equipment?.name || "This machine"} has no hourly rate saved. Add the rate on the Equipment page first.`,
+      missing: ["equipment rate"],
     }, { status: 400 });
   }
 
   const calc = calculateJobCharges({
     equipmentName: job.equipment?.name,
     equipmentUnit: job.equipment?.unitNumber,
-    equipmentRate: job.quotedEquipmentRate ?? undefined,
+    equipmentRate: equipmentRate ?? undefined,
     actualHours: job.actualHours,
     attachments,
     fuelCost: job.fuelCost,
@@ -60,12 +64,10 @@ export async function POST(_: Request, { params }: { params: Promise<{ id: strin
     }, { status: 400 });
   }
 
-  const number = `${org.invoicePrefix}-${String(org.nextInvoiceNum).padStart(4, "0")}`;
-
   const invoice = await prisma.$transaction(async (tx) => {
     const inv = await tx.invoice.create({
       data: {
-        number,
+        number: await allocateInvoiceNumber(tx, orgId),
         status: "Draft",
         organizationId: orgId,
         customerId: job.customerId,
@@ -78,10 +80,6 @@ export async function POST(_: Request, { params }: { params: Promise<{ id: strin
         lines: { create: calc.lines },
       },
       include: { lines: true, customer: true },
-    });
-    await tx.organization.update({
-      where: { id: orgId },
-      data: { nextInvoiceNum: { increment: 1 } },
     });
     return inv;
   });

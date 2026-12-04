@@ -46,7 +46,7 @@ export function EquipmentTable() {
             </thead>
             <tbody className="divide-y divide-border">
               {items.map((eq) => (
-                <tr key={eq.id} className="hover:bg-white/5">
+                <tr key={eq.id} className="hover:bg-foreground/5">
                   <td className="px-6 py-3 font-medium">{eq.name}</td>
                   <td className="px-4 py-3 text-muted-foreground">{eq.unitNumber}</td>
                   <td className="px-4 py-3">{eq.category}</td>

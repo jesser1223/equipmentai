@@ -12,7 +12,7 @@ export async function GET() {
 
   const jobs = await prisma.job.findMany({
     where: { organizationId: orgId },
-    include: { customer: true, equipment: true },
+    include: { customer: true, equipment: true, invoice: { select: { id: true, number: true, status: true } } },
     orderBy: { startDate: "asc" },
   });
   return NextResponse.json(jobs);
@@ -51,13 +51,19 @@ export async function POST(req: Request) {
   }
 
   const location = body.location?.trim() || null;
+  const equipment = body.equipmentId
+    ? await prisma.equipment.findFirst({ where: { id: body.equipmentId, organizationId: orgId } })
+    : null;
+  if (body.equipmentId && !equipment) return NextResponse.json({ error: "Equipment not found." }, { status: 400 });
 
   const job = await prisma.job.create({
     data: {
       title: body.title,
       organizationId: orgId,
       customerId: body.customerId,
-      equipmentId: body.equipmentId || null,
+      equipmentId: equipment?.id || null,
+      // Lock in the machine's rate at booking so the invoice uses the agreed price.
+      quotedEquipmentRate: equipment?.hourlyRate ? equipment.hourlyRate : null,
       startDate: start,
       endDate: end,
       location,

@@ -95,7 +95,7 @@ export default function AdminPage() {
             </thead>
             <tbody className="divide-y divide-border">
               {orgs.map((o) => (
-                <tr key={o.id} className="hover:bg-white/5">
+                <tr key={o.id} className="hover:bg-foreground/5">
                   <td className="px-4 py-3 font-medium">{o.name}</td>
                   <td className="px-4 py-3">{o.users[0]?.name || "—"}</td>
                   <td className="px-4 py-3 text-muted-foreground">{o.users[0]?.email || "—"}</td>

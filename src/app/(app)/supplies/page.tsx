@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Plus, Search, Pencil, Trash2 } from "lucide-react";
+import { Package, Plus, Search, Pencil, Trash2 } from "lucide-react";
+import { EmptyState, ErrorState, LoadingRows, PageHeader } from "@/components/ui/page";
 import { Modal } from "@/components/ui/modal";
 
 type Supply = {
@@ -33,12 +34,19 @@ export default function SuppliesPage() {
     active: true,
   });
 
+  const [loadError, setLoadError] = useState(false);
   const load = async () => {
     setLoading(true);
-    const res = await fetch("/api/supplies");
-    const data = await res.json();
-    setItems(Array.isArray(data) ? data : []);
-    setLoading(false);
+    try {
+      const res = await fetch("/api/supplies");
+      const data = await res.json();
+      setLoadError(!res.ok);
+      setItems(Array.isArray(data) ? data : []);
+    } catch {
+      setLoadError(true);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => { load(); }, []);
@@ -92,15 +100,15 @@ export default function SuppliesPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold">Supplies</h1>
-          <p className="text-sm text-muted-foreground">Manage catalog items used on invoices</p>
-        </div>
-        <button onClick={openNew} className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground">
-          <Plus className="h-4 w-4" /> Add Supply
-        </button>
-      </div>
+      <PageHeader
+        title="Supplies"
+        description="Materials you resell (gravel, pipe, fabric…) with your cost and markup, ready to add to invoices."
+        actions={
+          <button onClick={openNew} className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground hover:opacity-90">
+            <Plus className="h-4 w-4" /> Add supply
+          </button>
+        }
+      />
 
       <div className="flex flex-wrap gap-3">
         <div className="relative max-w-sm flex-1">
@@ -113,11 +121,15 @@ export default function SuppliesPage() {
         </label>
       </div>
 
-      <div className="overflow-hidden rounded-xl border border-border bg-card">
-        {loading ? <div className="p-8 text-center text-sm text-muted-foreground">Loading…</div> : filtered.length === 0 ? (
-          <div className="p-8 text-center text-sm text-muted-foreground">No supplies yet.</div>
+      <div className="overflow-x-auto rounded-xl border border-border bg-card">
+        {loading ? <LoadingRows /> : loadError ? <ErrorState message="We couldn't load your supplies." onRetry={load} /> : filtered.length === 0 ? (
+          items.length === 0 ? (
+            <EmptyState icon={Package} title="No supplies yet" description="Add the materials you bill for so they can be picked straight onto an invoice." action="Add supply" onAction={openNew} />
+          ) : (
+            <div className="p-8 text-center text-sm text-muted-foreground">Nothing matches your search.</div>
+          )
         ) : (
-          <table className="w-full text-sm">
+          <table className="w-full min-w-[680px] text-sm">
             <thead className="border-b border-border text-left text-xs uppercase text-muted-foreground">
               <tr>
                 <th className="px-4 py-3">Name</th>
@@ -132,7 +144,7 @@ export default function SuppliesPage() {
             </thead>
             <tbody className="divide-y divide-border">
               {filtered.map((s) => (
-                <tr key={s.id} className="hover:bg-white/5">
+                <tr key={s.id} className="hover:bg-foreground/5">
                   <td className="px-4 py-3 font-medium">{s.name}</td>
                   <td className="px-4 py-3">{s.category || "—"}</td>
                   <td className="px-4 py-3">{s.unit}</td>
@@ -142,7 +154,7 @@ export default function SuppliesPage() {
                   <td className="px-4 py-3">{s.active ? "Active" : "Inactive"}</td>
                   <td className="px-4 py-3 text-right">
                     <div className="flex items-center justify-end gap-2">
-                      <button onClick={() => openEdit(s)} className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-white/5">
+                      <button onClick={() => openEdit(s)} className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5">
                         <Pencil className="mr-1 inline h-3.5 w-3.5" /> Edit
                       </button>
                       {s.active && <button onClick={() => deactivate(s)} className="text-muted-foreground hover:text-danger" aria-label={`Delete ${s.name}`}><Trash2 className="h-4 w-4" /></button>}

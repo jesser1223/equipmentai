@@ -1,28 +1,51 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/auth";
-import { blockedOrganizationResponse } from "@/lib/access-guard";
-import { executeConfirmedAction } from "@/lib/ai-tools";
-import { assistantEntitlementUpdate } from "@/lib/billing";
 import { prisma } from "@/lib/prisma";
-import { isConfiguredOwner } from "@/lib/owner";
+import { assistantAccess } from "@/lib/assistant-access";
+import { AgentContext, confirmAction } from "@/lib/assistant-agent";
+import { safeTimeZone } from "@/lib/assistant-nlu";
 
+/** Confirm or cancel the preview card the assistant is waiting on. */
 export async function POST(req: Request) {
   const session = await auth();
-  const orgId = (session?.user as any)?.organizationId;
-  const userId = (session?.user as any)?.id;
-  const blocked = blockedOrganizationResponse(session);
-  if (blocked) return blocked;
-  if (!orgId || !userId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const org = await prisma.organization.findUnique({ where: { id: orgId } });
-  if (!org) return NextResponse.json({ error: "Organization not found" }, { status: 404 });
-  const entitlement = assistantEntitlementUpdate(org);
-  if (Object.keys(entitlement.updates).length) {
-    await prisma.organization.update({ where: { id: org.id }, data: entitlement.updates });
+  const gate = await assistantAccess(session);
+  if ("response" in gate) return gate.response;
+  const { orgId, userId } = gate;
+
+  const body = await req.json().catch(() => ({}));
+  const actionId = String(body?.actionId || "");
+  const conversationId = String(body?.conversationId || "");
+  const decision = body?.decision === "cancel" ? "cancel" : "confirm";
+  if (!actionId || !conversationId) return NextResponse.json({ error: "Missing request details. Please ask again." }, { status: 400 });
+
+  try {
+    const conversation = await prisma.aiConversation.findFirst({ where: { id: conversationId, organizationId: orgId, userId } });
+    if (!conversation) return NextResponse.json({ error: "That conversation was not found." }, { status: 404 });
+    const context = (conversation.context || {}) as AgentContext;
+
+    let result: { reply: string; links?: { label: string; href: string }[]; card?: unknown; options?: unknown; ok?: boolean };
+    let next: AgentContext;
+    if (context.pendingActionId !== actionId) {
+      result = { reply: "That preview is no longer active (it was replaced, cancelled or already saved). Nothing new was saved." };
+      next = context;
+    } else if (decision === "cancel") {
+      await prisma.aiAction.updateMany({ where: { id: actionId, organizationId: orgId, status: "pending" }, data: { status: "cancelled" } });
+      result = { reply: "Cancelled. Nothing was saved." };
+      next = {};
+    } else {
+      const out = await confirmAction({ orgId, userId, conversationId, tz: safeTimeZone(body?.timeZone) }, context, actionId);
+      result = out.result;
+      next = out.context;
+    }
+
+    await prisma.aiMessage.create({ data: { conversationId, role: "user", content: decision === "cancel" ? "Cancel" : "Confirm" } });
+    await prisma.aiMessage.create({
+      data: { conversationId, role: "assistant", content: result.reply, toolCalls: JSON.parse(JSON.stringify({ links: result.links, card: result.card, options: result.options })) },
+    });
+    await prisma.aiConversation.update({ where: { id: conversationId }, data: { context: JSON.parse(JSON.stringify(next)) } });
+    return NextResponse.json({ conversationId, ...result, pendingActionId: next.pendingActionId || null });
+  } catch (err) {
+    console.error("[assistant] confirm failed", err);
+    return NextResponse.json({ error: "Sorry, something went wrong and nothing was saved. Please try again." }, { status: 500 });
   }
-  const ownerTesting = isConfiguredOwner(userId) && org.status === "Approved" && entitlement.access.reason !== "trial-ended";
-  if (!entitlement.access.allowed && !ownerTesting) return NextResponse.json({ error: entitlement.access.message }, { status: 402 });
-  const { actionId } = await req.json();
-  if (!actionId) return NextResponse.json({ error: "Action is required." }, { status: 400 });
-  const result = await executeConfirmedAction(actionId, orgId);
-  return NextResponse.json(result, { status: result.error ? 400 : 200 });
 }

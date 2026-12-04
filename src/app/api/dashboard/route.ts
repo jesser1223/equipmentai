@@ -59,9 +59,9 @@ export async function GET() {
       where: { organizationId: orgId, status: { in: ["Scheduled", "In Progress"] }, equipmentId: null },
     }),
     prisma.equipment.count({ where: { organizationId: orgId, status: "Available" } }),
-    prisma.invoice.count({ where: { organizationId: orgId, status: { notIn: ["Paid", "Void"] } } }),
+    prisma.invoice.count({ where: { organizationId: orgId, status: { notIn: ["Paid", "Void", "Draft"] } } }),
     prisma.invoice.aggregate({
-      where: { organizationId: orgId, status: { notIn: ["Paid", "Void"] } },
+      where: { organizationId: orgId, status: { notIn: ["Paid", "Void", "Draft"] } },
       _sum: { total: true, amountPaid: true },
     }),
     prisma.job.findMany({
@@ -110,6 +110,8 @@ export async function GET() {
   if (overdueMaintenance > 0) attention.push({ type: "overdue-maint", label: `${overdueMaintenance} equipment overdue for service`, href: "/equipment", count: overdueMaintenance });
   if (dueSoonMaintenance > 0) attention.push({ type: "due-soon", label: `${dueSoonMaintenance} equipment due soon`, href: "/equipment", count: dueSoonMaintenance });
   if (unpaidInvoices > 0) attention.push({ type: "overdue-invoice", label: `${unpaidInvoices} unpaid invoice${unpaidInvoices === 1 ? "" : "s"}`, href: "/invoices", count: unpaidInvoices });
+  const draftInvoices = await prisma.invoice.count({ where: { organizationId: orgId, status: "Draft" } });
+  if (draftInvoices > 0) attention.push({ type: "draft-invoice", label: `${draftInvoices} draft invoice${draftInvoices === 1 ? "" : "s"} to review and issue`, href: "/invoices", count: draftInvoices });
 
   const activity = [
     ...recentCompleted.map((j) => ({ type: "job-completed", label: `Job completed: ${j.title}`, time: j.completedAt || j.updatedAt, href: "/schedule" })),

@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { Pencil, Plus, Quote as QuoteIcon, Trash2 } from "lucide-react";
+import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader, toneOf } from "@/components/ui/page";
 import { Modal } from "@/components/ui/modal";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { normalizeTaxRate, quoteTaxAmount, quoteTotal } from "@/lib/quotes";
@@ -26,6 +27,8 @@ export default function QuotesPage() {
   const [emailTarget, setEmailTarget] = useState<any>(null);
   const [emailTo, setEmailTo] = useState("");
   const [emailing, setEmailing] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
 
   const setStatus = async (quote: any, status: string) => {
     const res = await fetch(`/api/quotes/${quote.id}`, {
@@ -91,14 +94,21 @@ export default function QuotesPage() {
   };
 
   const load = async () => {
-    const [q, c, e] = await Promise.all([
-      fetch("/api/quotes").then((r) => r.json()),
-      fetch("/api/customers").then((r) => r.json()),
-      fetch("/api/equipment").then((r) => r.json()),
-    ]);
-    setQuotes(Array.isArray(q) ? q : []);
-    setCustomers(Array.isArray(c) ? c.filter((customer: any) => !customer.archivedAt) : []);
-    setEquipment(Array.isArray(e) ? e : []);
+    try {
+      const [q, c, e] = await Promise.all([
+        fetch("/api/quotes").then((r) => r.json()),
+        fetch("/api/customers").then((r) => r.json()),
+        fetch("/api/equipment").then((r) => r.json()),
+      ]);
+      setLoadError(!Array.isArray(q));
+      setQuotes(Array.isArray(q) ? q : []);
+      setCustomers(Array.isArray(c) ? c.filter((customer: any) => !customer.archivedAt) : []);
+      setEquipment(Array.isArray(e) ? e : []);
+    } catch {
+      setLoadError(true);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => {
@@ -107,26 +117,36 @@ export default function QuotesPage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold">Quotes</h1>
-          <p className="text-sm text-muted-foreground">Create and manage customer quotes</p>
-        </div>
-        <button
-          onClick={() => setOpen(true)}
-          className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground"
-        >
-          <Plus className="h-4 w-4" /> Create Quote
-        </button>
-      </div>
+      <PageHeader
+        title="Quotes"
+        description="Price work from your saved rates, send it, and turn accepted quotes into jobs."
+        actions={
+          <button
+            onClick={() => setOpen(true)}
+            className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground hover:opacity-90"
+          >
+            <Plus className="h-4 w-4" /> Create quote
+          </button>
+        }
+      />
 
-      {toast && <div className="rounded-lg bg-emerald-500/15 px-4 py-2 text-sm text-emerald-400">{toast}</div>}
+      {toast && <Notice message={toast} tone={toneOf(toast)} onClose={() => setToast("")} />}
 
-      <div className="overflow-hidden rounded-xl border border-border bg-card">
-        {quotes.length === 0 ? (
-          <div className="p-8 text-center text-sm text-muted-foreground">No quotes yet.</div>
+      <div className="overflow-x-auto rounded-xl border border-border bg-card">
+        {loading ? (
+          <LoadingRows />
+        ) : loadError ? (
+          <ErrorState message="We couldn't load your quotes." onRetry={load} />
+        ) : quotes.length === 0 ? (
+          <EmptyState
+            icon={QuoteIcon}
+            title="No quotes yet"
+            description="Create your first quote from your saved machine rates, or ask the AI assistant, e.g. “Quote Smith 8 hours on the excavator”."
+            action="Create quote"
+            onAction={() => setOpen(true)}
+          />
         ) : (
-          <table className="w-full text-sm">
+          <table className="w-full min-w-[760px] text-sm">
             <thead className="border-b border-border text-left text-xs uppercase text-muted-foreground">
               <tr>
                 <th className="px-4 py-3">Number</th>
@@ -138,7 +158,7 @@ export default function QuotesPage() {
             </thead>
             <tbody className="divide-y divide-border">
               {quotes.map((q) => (
-                <tr key={q.id} className="hover:bg-white/5">
+                <tr key={q.id} className="hover:bg-foreground/5">
                   <td className="px-4 py-3 font-medium">{q.number}</td>
                   <td className="px-4 py-3">{q.customer?.name}</td>
                   <td className="px-4 py-3">{q.jobName}</td>
@@ -158,7 +178,7 @@ export default function QuotesPage() {
                       )}
                       {q.job && <span className="text-xs text-muted-foreground">Job {q.job.status}</span>}
                       {!q.job && (
-                        <button onClick={() => setEditTarget(q)} className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-white/5">
+                        <button onClick={() => setEditTarget(q)} className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5">
                           <Pencil className="mr-1 inline h-3.5 w-3.5" /> Edit
                         </button>
                       )}
@@ -167,11 +187,11 @@ export default function QuotesPage() {
                           setEmailTarget(q);
                           setEmailTo(q.customer?.email || "");
                         }}
-                        className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-white/5"
+                        className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5"
                       >
                         Email Quote
                       </button>
-                      <button onClick={() => printQuote(q)} className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-white/5">
+                      <button onClick={() => printQuote(q)} className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5">
                         Print Quote
                       </button>
                       <button onClick={() => setToDelete(q)} className="text-muted-foreground hover:text-danger">

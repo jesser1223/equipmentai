@@ -29,7 +29,7 @@ export function MetricCards() {
     { label: "Need Equipment", value: metrics.unassignedJobs ?? 0, href: "/schedule", icon: MapPin, sub: "unassigned", accent: (metrics.unassignedJobs || 0) > 0 },
     { label: "Available Equipment", value: metrics.equipmentAvailable ?? 0, href: "/equipment", icon: Truck, sub: "ready to assign" },
     { label: "Maintenance", value: (metrics.overdueMaintenance || 0) + (metrics.dueSoonMaintenance || 0), href: "/equipment", icon: AlertTriangle, sub: `${metrics.overdueMaintenance || 0} overdue · ${metrics.dueSoonMaintenance || 0} soon`, accent: (metrics.overdueMaintenance || 0) > 0 },
-    { label: "Outstanding", value: `$${Number(metrics.outstandingBalance || 0).toFixed(0)}`, href: "/invoices", icon: Receipt, sub: `${metrics.unpaidInvoices || 0} unpaid invoices` },
+    { label: "Outstanding", value: new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD", maximumFractionDigits: 0 }).format(Number(metrics.outstandingBalance || 0)), href: "/invoices", icon: Receipt, sub: `${metrics.unpaidInvoices || 0} unpaid invoices` },
   ];
 
   if (loading) {

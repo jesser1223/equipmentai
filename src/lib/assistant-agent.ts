@@ -1,0 +1,875 @@
+// The built-in assistant. It understands ordinary requests, works only from the
+// company's own records and saved rates, and never changes anything until the
+// user confirms a preview card. No outside AI service is used.
+import { prisma } from "@/lib/prisma";
+import { detectIntent, normalize } from "@/lib/assistant";
+import {
+  Candidate, LocalDay, Mention, extractClock, extractDay, extractEmail, extractHourValues, extractPhone,
+  findMentions, formatClock, formatDay, formatMoney, localDayOf, mentionedName, newCustomerName, pickMention, todayIn, zonedTime,
+} from "@/lib/assistant-nlu";
+import { calculateJobCharges } from "@/lib/job-billing";
+import { invoiceTotals } from "@/lib/invoice-calc";
+import { computeServiceStatus } from "@/lib/maintenance";
+import { allocateInvoiceNumber, allocateQuoteNumber } from "@/lib/numbering";
+
+// ---------- types shared with the chat screen ----------
+
+export type CardLine = { description: string; quantity: number; unit: string; rate: number; amount: number };
+export type Card = {
+  actionId: string;
+  title: string;
+  rows: { label: string; value: string }[];
+  lines?: CardLine[];
+  totals?: { subtotal: number; taxLabel: string; tax: number; total: number };
+  note?: string;
+  currency: string;
+};
+export type Option = { label: string; message?: string; choice?: { field: string; id: string } };
+export type LinkOut = { label: string; href: string };
+export type AgentReply = { reply: string; card?: Card; options?: Option[]; links?: LinkOut[]; ok?: boolean };
+
+type Draft = {
+  intent: string;
+  customerId?: string;
+  equipmentId?: string;
+  noMachine?: boolean;
+  attachmentId?: string;
+  jobId?: string;
+  quoteId?: string;
+  hours?: number;
+  attachmentHours?: number;
+  day?: LocalDay;
+  time?: string;
+  newCustomer?: { name: string; email?: string | null; phone?: string | null };
+  awaiting?: string;
+};
+
+export type AgentContext = {
+  draft?: Draft;
+  pendingActionId?: string;
+  parked?: Draft;
+};
+
+type Env = { orgId: string; userId: string; conversationId: string; tz: string; now?: Date };
+
+const WRITE_INTENTS = new Set(["create_customer", "create_job", "reschedule_job", "create_quote", "convert_quote", "complete_job", "create_invoice"]);
+const ACTION_TTL_MS = 30 * 60 * 1000;
+const OPEN_JOB = { notIn: ["Completed", "Cancelled"] };
+
+const CONFIRM_RE = /^(yes|y|yep|yeah|yup|confirm|confirmed|ok|okay|go ahead|do it|save|save it|sounds good|correct|that's right|thats right|looks good|perfect)[.! ]*$/;
+const CANCEL_RE = /^(no|n|nope|cancel|stop|never ?mind|forget it|don't|dont)[.! ]*$/;
+
+// ---------- loading the company's records ----------
+
+async function loadRecords(orgId: string) {
+  const [org, customers, equipment] = await Promise.all([
+    prisma.organization.findUnique({ where: { id: orgId }, select: { currency: true, taxRate: true, name: true } }),
+    prisma.customer.findMany({ where: { organizationId: orgId, archivedAt: null }, select: { id: true, name: true, company: true }, orderBy: { name: "asc" }, take: 500 }),
+    prisma.equipment.findMany({
+      where: { organizationId: orgId },
+      select: { id: true, name: true, unitNumber: true, category: true, make: true, model: true, hourlyRate: true, dailyRate: true, status: true, hourMeter: true },
+      orderBy: { name: "asc" },
+      take: 200,
+    }),
+  ]);
+  const customerCands: Candidate[] = customers.map((c) => ({ id: c.id, label: c.name, aliases: [c.name, c.company || ""] }));
+  const equipmentCands: Candidate[] = equipment.map((e) => ({
+    id: e.id,
+    label: equipmentLabel(e),
+    aliases: [e.name, e.unitNumber, e.category, e.make || "", e.model || "", `${e.make || ""} ${e.model || ""}`.trim(), `${e.name} ${e.unitNumber}`],
+  }));
+  return { org, currency: org?.currency || "CAD", taxRate: org?.taxRate || 0, customers, equipment, customerCands, equipmentCands };
+}
+type Records = Awaited<ReturnType<typeof loadRecords>>;
+
+function equipmentLabel(e: { name: string; unitNumber?: string | null }) {
+  return e.unitNumber && !e.name.toLowerCase().includes(e.unitNumber.toLowerCase()) ? `${e.name} (${e.unitNumber})` : e.name;
+}
+
+// ---------- main entry ----------
+
+export async function handleMessage(env: Env, context: AgentContext, message: string, choice?: { field: string; id: string }): Promise<{ result: AgentReply; context: AgentContext }> {
+  const recs = await loadRecords(env.orgId);
+  const text = normalize(message);
+  let ctx: AgentContext = { ...context };
+
+  // A tap on one of the option buttons fills in the field the assistant asked about.
+  if (choice) {
+    if (!ctx.draft) return { result: { reply: "That choice is no longer active. Tell me again what you'd like to do." }, context: ctx };
+    const draft = { ...ctx.draft };
+    if (choice.field === "machine" && choice.id === "none") draft.noMachine = true;
+    else if (["customer", "equipment", "job", "quote", "attachment", "machine"].includes(choice.field)) {
+      const key = ({ customer: "customerId", equipment: "equipmentId", machine: "equipmentId", job: "jobId", quote: "quoteId", attachment: "attachmentId" } as const)[choice.field as "customer"];
+      draft[key] = choice.id;
+    } else if (choice.field === "day") {
+      const day = extractDay(choice.id, env.tz, env.now);
+      if (day) draft.day = day;
+    }
+    draft.awaiting = undefined;
+    return plan(env, recs, ctx, draft);
+  }
+
+  if (CONFIRM_RE.test(text)) {
+    if (!ctx.pendingActionId) return { result: { reply: "There's nothing waiting for confirmation right now." }, context: ctx };
+    return confirmAction(env, ctx, ctx.pendingActionId);
+  }
+  if (CANCEL_RE.test(text)) {
+    if (ctx.pendingActionId) await cancelAction(env.orgId, ctx.pendingActionId);
+    const had = ctx.pendingActionId || ctx.draft;
+    ctx = { parked: undefined };
+    return { result: { reply: had ? "Cancelled. Nothing was saved." : "Okay." }, context: ctx };
+  }
+
+  const current = ctx.draft;
+  let intent = detectIntent(message, current ? { awaiting: current.awaiting || (ctx.pendingActionId ? "change" : undefined), draft: { intent: current.intent } } : {});
+  // A short answer to a question ("the Smith job", "the excavator") continues the current request.
+  if (current?.awaiting && intent !== current.intent && text.split(" ").length <= 5
+    && !/\b(book|schedule|quote|estimate|invoice|bill|finish|complete|add|new|move|reschedule|convert|show|list|who|what|which|how)\b/.test(text)) {
+    intent = current.intent;
+  }
+  if (intent === "confirm") return ctx.pendingActionId ? confirmAction(env, ctx, ctx.pendingActionId) : { result: { reply: "There's nothing waiting for confirmation right now." }, context: ctx };
+  if (intent === "cancel") {
+    if (ctx.pendingActionId) await cancelAction(env.orgId, ctx.pendingActionId);
+    return { result: { reply: "Cancelled. Nothing was saved." }, context: {} };
+  }
+
+  if (intent === "help") return { result: helpReply(), context: ctx };
+  if (intent === "unknown") {
+    // A short answer to a question we asked (e.g. "8" or "Smith") is handled by the draft.
+    if (current) return plan(env, recs, ctx, absorb(env, recs, { ...current }, message, true));
+    return { result: unknownReply(), context: ctx };
+  }
+
+  if (["add_equipment", "add_attachment", "schedule_maintenance"].includes(intent)) {
+    const where = intent === "schedule_maintenance" ? { label: "Open Maintenance", href: "/maintenance" } : { label: "Open Equipment", href: "/equipment" };
+    return {
+      result: {
+        reply: intent === "schedule_maintenance"
+          ? "Service records need a few details (date, work done, costs), so please add them on the Maintenance page. I can tell you which machines are due: ask \"which equipment needs service?\""
+          : "Machines and attachments need a unit number and rates, so please add them on the Equipment page. Once they're saved I'll use their rates for jobs and quotes.",
+        links: [where],
+      },
+      context: ctx,
+    };
+  }
+
+  if (!WRITE_INTENTS.has(intent)) {
+    const result = await answerQuestion(env, recs, intent, message);
+    return { result, context: ctx };
+  }
+
+  // A write request: continue the current draft if it's the same kind of request, otherwise start fresh.
+  const continuing = current && current.intent === intent;
+  if (!continuing && ctx.pendingActionId) {
+    await cancelAction(env.orgId, ctx.pendingActionId);
+    ctx = { ...ctx, pendingActionId: undefined };
+  }
+  const base: Draft = continuing ? { ...current! } : { intent };
+  return plan(env, recs, ctx, absorb(env, recs, base, message, !!continuing));
+}
+
+// ---------- reading a message into the draft ----------
+
+function absorb(env: Env, recs: Records, draft: Draft, message: string, isFollowUp: boolean): Draft {
+  const d = { ...draft };
+  const awaiting = draft.awaiting;
+  const text = normalize(message);
+
+  const customer = pickMention(findMentions(message, recs.customerCands));
+  if (customer.match) d.customerId = customer.match.id;
+  else if (customer.ambiguous && !d.customerId) (d as any)._ambiguousCustomers = customer.ambiguous;
+
+  const equipment = pickMention(findMentions(message, recs.equipmentCands));
+  if (equipment.match) { d.equipmentId = equipment.match.id; d.noMachine = false; }
+  else if (equipment.ambiguous) (d as any)._ambiguousEquipment = equipment.ambiguous;
+  if (/\b(no machine|without (a )?machine|none|not sure yet|unassigned)\b/.test(text) && awaiting === "machine") d.noMachine = true;
+
+  const unknownMachine = message.match(/\b(?:with|using)\s+(?:the|my|our|a)?\s*([A-Za-z0-9][\w\- ]{1,30})/i);
+  if (unknownMachine && !equipment.match && !equipment.ambiguous && !/\b(customer|client)\b/i.test(unknownMachine[1])) {
+    (d as any)._unknownMachine = unknownMachine[1].replace(/\s+(for|on|at|tomorrow|today|next|this)\b.*$/i, "").trim();
+  }
+
+  const hours = extractHourValues(message);
+  if (!hours.length && awaiting === "hours") {
+    const bare = text.match(/^(\d+(?:\.\d+)?)$/);
+    if (bare) hours.push(Number(bare[1]));
+  }
+  if (awaiting === "attachmentHours" && hours.length) d.attachmentHours = hours[0];
+  else {
+    if (hours[0] != null) d.hours = hours[0];
+    if (hours[1] != null) d.attachmentHours = hours[1];
+  }
+
+  const day = extractDay(message, env.tz, env.now);
+  if (day) d.day = day;
+  const time = extractClock(message, { bareNumber: awaiting === "time" });
+  if (time) d.time = time;
+
+  if (d.intent === "create_customer") {
+    const name = newCustomerName(message) || (awaiting === "customerName" ? message.trim().replace(/[.!]+$/, "") : null);
+    if (name) d.newCustomer = { name, email: extractEmail(message), phone: extractPhone(message) };
+    else if (d.newCustomer) {
+      d.newCustomer = { ...d.newCustomer, email: extractEmail(message) || d.newCustomer.email, phone: extractPhone(message) || d.newCustomer.phone };
+    }
+  }
+
+  if (!customer.match && !customer.ambiguous && !d.customerId && d.intent !== "create_customer") {
+    const typed = mentionedName(message) || (awaiting === "customer" && isFollowUp ? message.trim().replace(/[.!?]+$/, "") : null);
+    if (typed) (d as any)._unknownCustomer = typed;
+  }
+  (d as any)._message = message;
+  d.awaiting = undefined;
+  return d;
+}
+
+// ---------- deciding the next step ----------
+
+async function plan(env: Env, recs: Records, ctx: AgentContext, draft: Draft): Promise<{ result: AgentReply; context: AgentContext }> {
+  const ask = (field: string, reply: string, options?: Option[]) => {
+    const clean = stripScratch({ ...draft, awaiting: field });
+    return { result: { reply, options }, context: { ...ctx, draft: clean, pendingActionId: ctx.pendingActionId } };
+  };
+  const scratch = draft as any;
+
+  switch (draft.intent) {
+    case "create_customer": {
+      if (!draft.newCustomer?.name) return ask("customerName", "What's the new customer's name?");
+      const existing = recs.customers.find((c) => normalize(c.name) === normalize(draft.newCustomer!.name));
+      if (existing) {
+        return { result: { reply: `You already have a customer called ${existing.name}, so I didn't add a duplicate.`, links: [{ label: "Open Customers", href: "/customers" }] }, context: { ...ctx, draft: undefined } };
+      }
+      const rows = [{ label: "Name", value: draft.newCustomer.name }];
+      if (draft.newCustomer.email) rows.push({ label: "Email", value: draft.newCustomer.email });
+      if (draft.newCustomer.phone) rows.push({ label: "Phone", value: draft.newCustomer.phone });
+      return propose(env, recs, ctx, draft, "create_customer", { customer: draft.newCustomer }, {
+        title: "Add customer", rows,
+        note: ctx.parked ? "After this I'll carry on with your earlier request." : "You can add an address and notes on the Customers page.",
+      });
+    }
+
+    case "create_job": {
+      const c = needCustomer(recs, draft, scratch);
+      if (c) return c.kind === "ask" ? ask("customer", c.reply, c.options) : parkForNewCustomer(ctx, draft, c);
+      const machine = needMachine(recs, draft, scratch, true);
+      if (machine) return ask("machine", machine.reply, machine.options);
+      if (!draft.day) return ask("day", "What day is the job?", dayOptions());
+      const customer = recs.customers.find((x) => x.id === draft.customerId)!;
+      const eq = recs.equipment.find((x) => x.id === draft.equipmentId);
+      const start = zonedTime(draft.day, draft.time || null, env.tz);
+      const rows = [
+        { label: "Customer", value: customer.name },
+        { label: "Machine", value: eq ? `${equipmentLabel(eq)}${eq.hourlyRate ? ` · ${formatMoney(eq.hourlyRate, recs.currency)}/h` : " · no hourly rate saved"}` : "Not assigned yet" },
+        { label: "Date", value: formatDay(draft.day) },
+        { label: "Start time", value: draft.time ? formatClock(draft.time) : "Not set" },
+      ];
+      let note = "Status will be Scheduled. Nothing is sent to the customer.";
+      if (eq) {
+        const clash = await prisma.job.findFirst({
+          where: { organizationId: env.orgId, equipmentId: eq.id, status: OPEN_JOB, startDate: { gte: zonedTime(draft.day, "00:00", env.tz), lt: zonedTime(draft.day, "23:59", env.tz) } },
+          include: { customer: { select: { name: true } } },
+        });
+        if (clash) note = `Heads up: ${eq.name} is already booked that day for "${clash.title}" (${clash.customer.name}).`;
+        if (!eq.hourlyRate) note = `${eq.name} has no hourly rate saved, so this job can't be invoiced until you add one on the Equipment page.`;
+      }
+      return propose(env, recs, ctx, draft, "create_job", {
+        customerId: customer.id, equipmentId: eq?.id || null, startDate: start.toISOString(), timeSet: !!draft.time,
+        title: `${customer.name}${eq ? ` – ${eq.name}` : ""}`,
+        rate: eq?.hourlyRate || null,
+      }, { title: "Schedule job", rows, note });
+    }
+
+    case "reschedule_job": {
+      const j = await needJob(env, recs, draft, scratch, "open");
+      if (j) return j.kind === "ask" ? ask("job", j.reply, j.options) : { result: { reply: j.reply, links: j.links }, context: { ...ctx, draft: undefined } };
+      if (!draft.day) return ask("day", "What's the new date?", dayOptions());
+      const job = await prisma.job.findFirst({ where: { id: draft.jobId, organizationId: env.orgId }, include: { customer: true } });
+      if (!job) return { result: { reply: "I couldn't find that job any more." }, context: { ...ctx, draft: undefined } };
+      const keepTime = job.startDate ? clockOf(job.startDate, env.tz) : null;
+      const time = draft.time || keepTime;
+      const start = zonedTime(draft.day, time, env.tz);
+      return propose(env, recs, ctx, draft, "reschedule_job", { jobId: job.id, startDate: start.toISOString() }, {
+        title: "Reschedule job",
+        rows: [
+          { label: "Job", value: job.title },
+          { label: "Customer", value: job.customer.name },
+          { label: "From", value: job.startDate ? describeInstant(job.startDate, env.tz) : "No date" },
+          { label: "To", value: `${formatDay(draft.day)}${time && time !== "00:00" ? ` at ${formatClock(time)}` : ""}` },
+        ],
+      });
+    }
+
+    case "create_quote": {
+      const c = needCustomer(recs, draft, scratch);
+      if (c) return c.kind === "ask" ? ask("customer", c.reply, c.options) : parkForNewCustomer(ctx, draft, c);
+      const machine = needMachine(recs, draft, scratch, false);
+      if (machine) return ask("machine", machine.reply, machine.options);
+      const eq = recs.equipment.find((x) => x.id === draft.equipmentId)!;
+      if (!eq.hourlyRate) {
+        return { result: { reply: `${eq.name} has no hourly rate saved, so I can't price a quote for it. Add the rate on the Equipment page, then ask again.`, links: [{ label: "Open Equipment", href: "/equipment" }] }, context: { ...ctx, draft: stripScratch(draft) } };
+      }
+      if (!draft.hours) return ask("hours", `How many hours of ${eq.name} work should I quote?`);
+      const attachments = await prisma.attachment.findMany({ where: { organizationId: env.orgId, equipmentId: eq.id }, select: { id: true, name: true, rate: true, billingMethod: true } });
+      if (!draft.attachmentId && attachments.length) {
+        const att = pickMention(findMentions(scratch._message || "", attachments.map((a) => ({ id: a.id, label: a.name, aliases: [a.name] }))));
+        if (att.match) draft.attachmentId = att.match.id;
+      }
+      const att = attachments.find((a) => a.id === draft.attachmentId);
+      if (att && !att.rate) return { result: { reply: `${att.name} has no rate saved. Add it on the Equipment page or ask for the quote without it.` }, context: { ...ctx, draft: stripScratch({ ...draft, attachmentId: undefined }) } };
+      if (att && !draft.attachmentHours) return ask("attachmentHours", `How many hours of the ${att.name}?`);
+      const customer = recs.customers.find((x) => x.id === draft.customerId)!;
+      const lines: (CardLine & Record<string, unknown>)[] = [{
+        description: `${eq.name}${eq.unitNumber ? ` (${eq.unitNumber})` : ""} – ${draft.hours} hours`,
+        quantity: draft.hours, unit: "hours", rate: eq.hourlyRate, amount: round2(draft.hours * eq.hourlyRate),
+        equipmentId: eq.id, lineType: "equipment", billingMethod: "hourly",
+      }];
+      if (att && draft.attachmentHours) {
+        lines.push({
+          description: `${att.name} – ${draft.attachmentHours} hours`, quantity: draft.attachmentHours, unit: "hours", rate: att.rate,
+          amount: round2(draft.attachmentHours * att.rate), attachmentId: att.id, lineType: "attachment", billingMethod: att.billingMethod || "hourly", attachmentName: att.name,
+        });
+      }
+      const totals = invoiceTotals(lines.reduce((s, l) => s + l.amount, 0), recs.taxRate);
+      const rows = [{ label: "Customer", value: customer.name }, { label: "Job", value: `${eq.name} work` }];
+      if (draft.day) rows.push({ label: "Proposed date", value: formatDay(draft.day) });
+      return propose(env, recs, ctx, draft, "create_quote", {
+        customerId: customer.id, jobName: `${eq.name} work`, lines, expectedTotal: totals.total,
+        proposedDate: draft.day ? zonedTime(draft.day, draft.time || null, env.tz).toISOString() : null,
+      }, {
+        title: "Create draft quote", rows, lines,
+        totals: { subtotal: totals.subtotal, taxLabel: taxLabel(recs.taxRate), tax: totals.taxAmount, total: totals.total },
+        note: "Uses your saved rates. Saved as a Draft; nothing is emailed.",
+      });
+    }
+
+    case "convert_quote": {
+      const quotes = await prisma.quote.findMany({ where: { organizationId: env.orgId, status: "Accepted", job: null }, include: { customer: true, lines: true }, orderBy: { createdAt: "desc" }, take: 100 });
+      if (!draft.quoteId) {
+        if (!quotes.length) return { result: { reply: "There are no accepted quotes waiting to become jobs. Mark a quote as Accepted on the Quotes page first.", links: [{ label: "Open Quotes", href: "/quotes" }] }, context: { ...ctx, draft: undefined } };
+        const cands = quotes.map((q) => ({ id: q.id, label: `${q.number} · ${q.customer.name} · ${q.jobName}`, aliases: [q.number, q.customer.name, q.customer.company || "", q.jobName] }));
+        let pool = draft.customerId ? cands.filter((c) => quotes.find((q) => q.id === c.id)!.customerId === draft.customerId) : cands;
+        if (!pool.length) pool = cands;
+        const pick = pickMention(findMentions(scratch._message || "", pool));
+        if (pick.match) draft.quoteId = pick.match.id;
+        else if (pool.length === 1) draft.quoteId = pool[0].id;
+        else return ask("quote", "Which accepted quote should become a job?", pool.slice(0, 6).map((c) => ({ label: c.label, choice: { field: "quote", id: c.id } })));
+      }
+      const quote = quotes.find((q) => q.id === draft.quoteId);
+      if (!quote) return { result: { reply: "That quote isn't available to convert (it may already be a job, or not accepted yet)." }, context: { ...ctx, draft: undefined } };
+      const start = draft.day ? zonedTime(draft.day, draft.time || null, env.tz) : quote.proposedDate;
+      if (!start) return ask("day", `When should the ${quote.jobName} job start?`, dayOptions());
+      const eqLine = quote.lines.find((l) => l.lineType === "equipment");
+      return propose(env, recs, ctx, draft, "convert_quote", { quoteId: quote.id, startDate: start.toISOString() }, {
+        title: "Turn quote into job",
+        rows: [
+          { label: "Quote", value: `${quote.number} · ${formatMoney(quote.total, recs.currency)}` },
+          { label: "Customer", value: quote.customer.name },
+          { label: "Start", value: describeInstant(start, env.tz) },
+          { label: "Rate kept", value: eqLine ? `${formatMoney(eqLine.rate, recs.currency)}/h (from the quote)` : "No machine line on the quote" },
+        ],
+      });
+    }
+
+    case "complete_job": {
+      const j = await needJob(env, recs, draft, scratch, "open");
+      if (j) return j.kind === "ask" ? ask("job", j.reply, j.options) : { result: { reply: j.reply, links: j.links }, context: { ...ctx, draft: undefined } };
+      const job = await prisma.job.findFirst({ where: { id: draft.jobId, organizationId: env.orgId }, include: { customer: true, equipment: true, invoice: true } });
+      if (!job) return { result: { reply: "I couldn't find that job any more." }, context: { ...ctx, draft: undefined } };
+      if (!job.equipment) return { result: { reply: `"${job.title}" has no machine assigned, so I can't price the invoice. Assign a machine on the Schedule page, then ask again.`, links: [{ label: "Open Schedule", href: "/schedule" }] }, context: { ...ctx, draft: undefined } };
+      if (!draft.hours) return ask("hours", `How many machine hours did you work on "${job.title}"?`);
+      const rate = job.quotedEquipmentRate ?? (job.equipment.hourlyRate || 0);
+      const charges = jobCharges(job, rate, draft.hours, recs.taxRate);
+      if (charges.missing.length || !charges.lines.length) {
+        return { result: { reply: `${job.equipment.name} has no hourly rate saved, so I can't price this. Add the rate on the Equipment page first.`, links: [{ label: "Open Equipment", href: "/equipment" }] }, context: { ...ctx, draft: undefined } };
+      }
+      const meter = job.equipment.hourMeter ?? 0;
+      return propose(env, recs, ctx, draft, "complete_job", { jobId: job.id, hours: draft.hours, rate, expectedTotal: charges.total }, {
+        title: "Finish job and draft invoice",
+        rows: [
+          { label: "Job", value: job.title },
+          { label: "Customer", value: job.customer.name },
+          { label: "Machine hours", value: `${draft.hours} h on ${job.equipment.name}` },
+          { label: "Hour meter", value: `${fmtNum(meter)} → ${fmtNum(meter + draft.hours)} h` },
+        ],
+        lines: charges.lines,
+        totals: { subtotal: charges.subtotal, taxLabel: taxLabel(charges.taxRate), tax: charges.taxAmount, total: charges.total },
+        note: job.invoice ? "This job already has an invoice, so only the job will be completed." : "Marks the job Completed and creates a Draft invoice. Nothing is sent to the customer.",
+      });
+    }
+
+    case "create_invoice": {
+      const j = await needJob(env, recs, draft, scratch, "completed");
+      if (j) return j.kind === "ask" ? ask("job", j.reply, j.options) : { result: { reply: j.reply, links: j.links }, context: { ...ctx, draft: undefined } };
+      const job = await prisma.job.findFirst({ where: { id: draft.jobId, organizationId: env.orgId }, include: { customer: true, equipment: true, invoice: true } });
+      if (!job) return { result: { reply: "I couldn't find that job any more." }, context: { ...ctx, draft: undefined } };
+      if (job.invoice) return { result: { reply: `"${job.title}" already has invoice ${job.invoice.number}.`, links: [{ label: "Open Invoices", href: "/invoices" }] }, context: { ...ctx, draft: undefined } };
+      if (!job.actualHours) return { result: { reply: `"${job.title}" has no worked hours saved. Tell me "finish the ${job.customer.name} job, we worked 8 hours" or update it on the Schedule page.` }, context: { ...ctx, draft: undefined } };
+      const rate = job.quotedEquipmentRate ?? (job.equipment?.hourlyRate || 0);
+      const charges = jobCharges(job, rate, job.actualHours, recs.taxRate);
+      if (charges.missing.length || !charges.lines.length) return { result: { reply: `I can't price this job: missing ${charges.missing.join(", ") || "billable lines"}. Check the machine's rate on the Equipment page.` }, context: { ...ctx, draft: undefined } };
+      return propose(env, recs, ctx, draft, "create_invoice", { jobId: job.id, rate, expectedTotal: charges.total }, {
+        title: "Create draft invoice",
+        rows: [{ label: "Job", value: job.title }, { label: "Customer", value: job.customer.name }],
+        lines: charges.lines,
+        totals: { subtotal: charges.subtotal, taxLabel: taxLabel(charges.taxRate), tax: charges.taxAmount, total: charges.total },
+        note: "Saved as a Draft. Nothing is sent to the customer.",
+      });
+    }
+  }
+  return { result: unknownReply(), context: { ...ctx, draft: undefined } };
+}
+
+type Need = { kind: "ask"; reply: string; options?: Option[] } | { kind: "unknownCustomer"; name: string };
+
+function needCustomer(recs: Records, draft: Draft, scratch: any): Need | null {
+  if (draft.customerId && recs.customers.some((c) => c.id === draft.customerId)) return null;
+  if (scratch._ambiguousCustomers) {
+    return { kind: "ask", reply: "Which customer do you mean?", options: (scratch._ambiguousCustomers as Mention[]).map((m) => ({ label: m.label, choice: { field: "customer", id: m.id } })) };
+  }
+  if (scratch._unknownCustomer) return { kind: "unknownCustomer", name: scratch._unknownCustomer };
+  if (!recs.customers.length) return { kind: "ask", reply: "You don't have any customers yet. Add one first, for example: \"add customer Smith Excavating\"." };
+  return {
+    kind: "ask",
+    reply: "Which customer is this for?",
+    options: recs.customers.slice(0, 6).map((c) => ({ label: c.name, choice: { field: "customer", id: c.id } })),
+  };
+}
+
+function parkForNewCustomer(ctx: AgentContext, draft: Draft, need: { name: string }) {
+  const name = need.name;
+  return {
+    result: {
+      reply: `I couldn't find a customer called "${name}" in your records. Do you want to add them as a new customer, or pick an existing one?`,
+      options: [{ label: `Add customer ${name}`, message: `Add customer ${name}` }],
+      links: [{ label: "Open Customers", href: "/customers" }],
+    } as AgentReply,
+    context: { ...ctx, draft: stripScratch({ ...draft, awaiting: "customer" }), parked: stripScratch({ ...draft, awaiting: undefined }) },
+  };
+}
+
+function needMachine(recs: Records, draft: Draft, scratch: any, optional: boolean): { reply: string; options?: Option[] } | null {
+  if (draft.equipmentId && recs.equipment.some((e) => e.id === draft.equipmentId)) return null;
+  if (optional && draft.noMachine) return null;
+  if (scratch._ambiguousEquipment) {
+    return { reply: "Which machine do you mean?", options: (scratch._ambiguousEquipment as Mention[]).map((m) => ({ label: m.label, choice: { field: "machine", id: m.id } })) };
+  }
+  if (!recs.equipment.length) {
+    if (optional) { draft.noMachine = true; return null; }
+    return { reply: "You don't have any machines saved yet. Add one on the Equipment page with its hourly rate, then I can quote it." };
+  }
+  if (recs.equipment.length === 1 && !scratch._unknownMachine) { draft.equipmentId = recs.equipment[0].id; return null; }
+  const options: Option[] = recs.equipment.slice(0, 8).map((e) => ({ label: equipmentLabel(e), choice: { field: "machine", id: e.id } }));
+  if (optional) options.push({ label: "No machine yet", choice: { field: "machine", id: "none" } });
+  const intro = scratch._unknownMachine ? `I couldn't find a machine called "${scratch._unknownMachine}". ` : "";
+  return { reply: `${intro}Which machine ${optional ? "will you use" : "should I quote"}?`, options };
+}
+
+async function needJob(env: Env, recs: Records, draft: Draft, scratch: any, kind: "open" | "completed"):
+  Promise<{ kind: "ask"; reply: string; options?: Option[] } | { kind: "stop"; reply: string; links?: LinkOut[] } | null> {
+  const where = kind === "open"
+    ? { organizationId: env.orgId, status: OPEN_JOB }
+    : { organizationId: env.orgId, status: "Completed", invoice: null };
+  const jobs = await prisma.job.findMany({ where, include: { customer: true, equipment: true }, orderBy: { startDate: "asc" }, take: 200 });
+  if (draft.jobId && jobs.some((j) => j.id === draft.jobId)) return null;
+  if (!jobs.length) {
+    return kind === "open"
+      ? { kind: "stop", reply: "You don't have any open jobs right now.", links: [{ label: "Open Schedule", href: "/schedule" }] }
+      : { kind: "stop", reply: "There are no completed jobs waiting for an invoice." };
+  }
+  let pool = draft.customerId ? jobs.filter((j) => j.customerId === draft.customerId) : jobs;
+  if (draft.customerId && !pool.length) {
+    const name = recs.customers.find((c) => c.id === draft.customerId)?.name || "that customer";
+    return { kind: "stop", reply: kind === "open" ? `${name} has no open jobs.` : `${name} has no completed jobs waiting for an invoice.` };
+  }
+  if (!draft.customerId) {
+    const mention = pickMention(findMentions(scratch._message || "", pool.map((j) => ({ id: j.id, label: j.title, aliases: [j.title, j.location || ""] }))));
+    if (mention.match) { draft.jobId = mention.match.id; return null; }
+  }
+  if (pool.length === 1 && (draft.customerId || jobs.length === 1)) { draft.jobId = pool[0].id; return null; }
+  if (scratch._unknownCustomer && !draft.customerId) pool = jobs;
+  return {
+    kind: "ask",
+    reply: draft.customerId ? "Which of their jobs?" : "Which job?",
+    options: pool.slice(0, 8).map((j) => ({ label: `${j.title}${j.startDate ? ` · ${describeInstant(j.startDate, env.tz, true)}` : ""}`, choice: { field: "job", id: j.id } })),
+  };
+}
+
+// ---------- confirmation ----------
+
+async function propose(env: Env, recs: Records, ctx: AgentContext, draft: Draft, tool: string, payload: Record<string, unknown>, card: Omit<Card, "actionId" | "currency">) {
+  if (ctx.pendingActionId) await cancelAction(env.orgId, ctx.pendingActionId);
+  const action = await prisma.aiAction.create({
+    data: {
+      tool,
+      payload: JSON.parse(JSON.stringify(payload)),
+      status: "pending",
+      idempotencyKey: `${env.conversationId}:${tool}:${Date.now()}:${Math.random().toString(36).slice(2, 8)}`,
+      conversationId: env.conversationId,
+      organizationId: env.orgId,
+      userId: env.userId,
+    },
+  });
+  const full: Card = { ...card, actionId: action.id, currency: recs.currency };
+  return {
+    result: { reply: "Here's what I'll do. Nothing is saved until you confirm.", card: full },
+    context: { ...ctx, draft: stripScratch({ ...draft, awaiting: undefined }), pendingActionId: action.id, parked: tool === "create_customer" ? ctx.parked : undefined },
+  };
+}
+
+async function cancelAction(orgId: string, actionId: string) {
+  await prisma.aiAction.updateMany({ where: { id: actionId, organizationId: orgId, status: "pending" }, data: { status: "cancelled" } });
+}
+
+export async function confirmAction(env: Env, ctx: AgentContext, actionId: string): Promise<{ result: AgentReply; context: AgentContext }> {
+  const action = await prisma.aiAction.findFirst({ where: { id: actionId, organizationId: env.orgId } });
+  const cleared: AgentContext = { ...ctx, pendingActionId: undefined, draft: undefined };
+  if (!action) return { result: { reply: "I couldn't find that request. Please ask again." }, context: cleared };
+  if (action.status === "completed") return { result: { reply: "That was already saved.", links: linksFor(action.tool, action.result as any) }, context: cleared };
+  if (action.status !== "pending") return { result: { reply: `That request was ${action.status}. Ask again if you still need it.` }, context: cleared };
+  if (Date.now() - action.createdAt.getTime() > ACTION_TTL_MS) {
+    await prisma.aiAction.update({ where: { id: action.id }, data: { status: "expired" } });
+    return { result: { reply: "That preview is more than 30 minutes old, so I didn't save it. Ask again and I'll prepare a fresh one with current figures." }, context: cleared };
+  }
+  // Lock the action so a double tap can't save twice.
+  const locked = await prisma.aiAction.updateMany({ where: { id: action.id, status: "pending" }, data: { status: "running" } });
+  if (!locked.count) return { result: { reply: "That request is already being saved." }, context: cleared };
+
+  let outcome: { ok: true; reply: string; links: LinkOut[]; data: Record<string, unknown> } | { ok: false; reply: string };
+  try {
+    outcome = await execute(env, action.tool, action.payload as any);
+  } catch (err: any) {
+    console.error("[assistant] action failed", action.tool, err);
+    outcome = { ok: false, reply: "Something went wrong while saving, so nothing was changed. Please try again, or do it from the page directly." };
+  }
+  await prisma.aiAction.update({
+    where: { id: action.id },
+    data: { status: outcome.ok ? "completed" : "failed", result: outcome.ok ? (outcome.data as any) : { error: outcome.reply }, executedAt: new Date() },
+  });
+
+  // If this was a new customer added mid-request, carry on with the earlier request.
+  if (outcome.ok && action.tool === "create_customer" && ctx.parked) {
+    const recs = await loadRecords(env.orgId);
+    const resumed = { ...ctx.parked, customerId: String(outcome.data.customerId) };
+    const next = await plan(env, recs, { pendingActionId: undefined, parked: undefined }, resumed);
+    return { result: { ...next.result, reply: `${outcome.reply} ${next.result.reply}`, links: outcome.links }, context: next.context };
+  }
+  return { result: { reply: outcome.reply, links: outcome.ok ? outcome.links : undefined, ok: outcome.ok }, context: { ...cleared, parked: undefined } };
+}
+
+async function execute(env: Env, tool: string, p: any): Promise<{ ok: true; reply: string; links: LinkOut[]; data: Record<string, unknown> } | { ok: false; reply: string }> {
+  const orgId = env.orgId;
+  const org = await prisma.organization.findUnique({ where: { id: orgId }, select: { taxRate: true, currency: true, defaultNotes: true } });
+  const currency = org?.currency || "CAD";
+
+  switch (tool) {
+    case "create_customer": {
+      const name = String(p.customer?.name || "").trim();
+      if (!name) return { ok: false, reply: "The customer needs a name." };
+      const dupe = await prisma.customer.findFirst({ where: { organizationId: orgId, archivedAt: null, name: { equals: name, mode: "insensitive" } } });
+      if (dupe) return { ok: false, reply: `You already have a customer called ${dupe.name}.` };
+      const c = await prisma.customer.create({ data: { name, email: p.customer.email || null, phone: p.customer.phone || null, organizationId: orgId } });
+      return { ok: true, reply: `Added ${c.name} to your customers.`, links: [{ label: "Open Customers", href: "/customers" }], data: { customerId: c.id } };
+    }
+    case "create_job": {
+      const customer = await prisma.customer.findFirst({ where: { id: p.customerId, organizationId: orgId, archivedAt: null } });
+      if (!customer) return { ok: false, reply: "That customer no longer exists or was archived, so nothing was saved." };
+      const eq = p.equipmentId ? await prisma.equipment.findFirst({ where: { id: p.equipmentId, organizationId: orgId } }) : null;
+      if (p.equipmentId && !eq) return { ok: false, reply: "That machine no longer exists, so nothing was saved." };
+      const job = await prisma.job.create({
+        data: {
+          title: p.title, organizationId: orgId, customerId: customer.id, equipmentId: eq?.id || null,
+          quotedEquipmentRate: eq?.hourlyRate || null, startDate: new Date(p.startDate), status: "Scheduled",
+        },
+      });
+      return { ok: true, reply: `Job scheduled for ${customer.name} on ${describeInstant(job.startDate!, env.tz, false, p.timeSet)}.`, links: [{ label: "Open Schedule", href: "/schedule" }], data: { jobId: job.id } };
+    }
+    case "reschedule_job": {
+      const job = await prisma.job.findFirst({ where: { id: p.jobId, organizationId: orgId } });
+      if (!job) return { ok: false, reply: "That job no longer exists." };
+      if (job.status === "Completed") return { ok: false, reply: "That job is already completed, so I didn't move it." };
+      const start = new Date(p.startDate);
+      const end = job.endDate && job.startDate ? new Date(start.getTime() + (job.endDate.getTime() - job.startDate.getTime())) : job.endDate;
+      await prisma.job.update({ where: { id: job.id }, data: { startDate: start, endDate: end } });
+      return { ok: true, reply: `Moved "${job.title}" to ${describeInstant(start, env.tz)}.`, links: [{ label: "Open Schedule", href: "/schedule" }], data: { jobId: job.id } };
+    }
+    case "create_quote": {
+      const customer = await prisma.customer.findFirst({ where: { id: p.customerId, organizationId: orgId, archivedAt: null } });
+      if (!customer) return { ok: false, reply: "That customer no longer exists or was archived, so nothing was saved." };
+      // Re-check every rate against the saved records; refuse if anything changed since the preview.
+      for (const l of p.lines) {
+        if (l.equipmentId) {
+          const e = await prisma.equipment.findFirst({ where: { id: l.equipmentId, organizationId: orgId } });
+          if (!e || e.hourlyRate !== l.rate) return { ok: false, reply: "The machine's rate changed since I prepared this, so I didn't save it. Ask again for an updated quote." };
+        }
+        if (l.attachmentId) {
+          const a = await prisma.attachment.findFirst({ where: { id: l.attachmentId, organizationId: orgId } });
+          if (!a || a.rate !== l.rate) return { ok: false, reply: "The attachment's rate changed since I prepared this, so I didn't save it. Ask again for an updated quote." };
+        }
+      }
+      const totals = invoiceTotals(p.lines.reduce((s: number, l: any) => s + l.amount, 0), org?.taxRate || 0);
+      if (totals.total !== p.expectedTotal) return { ok: false, reply: "Your tax rate changed since I prepared this, so I didn't save it. Ask again for an updated quote." };
+      const quote = await prisma.$transaction(async (tx) => tx.quote.create({
+        data: {
+          number: await allocateQuoteNumber(tx, orgId), jobName: p.jobName, status: "Draft", organizationId: orgId, customerId: customer.id,
+          proposedDate: p.proposedDate ? new Date(p.proposedDate) : null,
+          subtotal: totals.subtotal, taxRate: org?.taxRate || 0, taxAmount: totals.taxAmount, total: totals.total,
+          lines: { create: p.lines.map((l: any) => ({ description: l.description, quantity: l.quantity, unit: l.unit, rate: l.rate, amount: l.amount, equipmentId: l.equipmentId || null, attachmentId: l.attachmentId || null, lineType: l.lineType, billingMethod: l.billingMethod || null, attachmentName: l.attachmentName || null })) },
+        },
+      }));
+      return { ok: true, reply: `Draft quote ${quote.number} saved for ${customer.name}: ${formatMoney(quote.total, currency)}. It hasn't been sent.`, links: [{ label: `Open quote ${quote.number}`, href: "/quotes" }], data: { quoteId: quote.id, number: quote.number } };
+    }
+    case "convert_quote": {
+      const quote = await prisma.quote.findFirst({ where: { id: p.quoteId, organizationId: orgId }, include: { job: true, lines: true, customer: true } });
+      if (!quote) return { ok: false, reply: "That quote no longer exists." };
+      if (quote.job) return { ok: false, reply: "That quote has already been turned into a job." };
+      if (quote.status !== "Accepted") return { ok: false, reply: "Only accepted quotes can become jobs." };
+      const eqLine = quote.lines.find((l) => l.lineType === "equipment");
+      const job = await prisma.job.create({
+        data: {
+          title: quote.jobName, organizationId: orgId, customerId: quote.customerId, quoteId: quote.id, equipmentId: eqLine?.equipmentId || null,
+          startDate: new Date(p.startDate), location: quote.location, notes: quote.notes, status: "Scheduled", quotedEquipmentRate: eqLine?.rate ?? null,
+          attachmentUsage: quote.lines.filter((l) => l.lineType === "attachment" && l.attachmentId).map((l) => ({ id: l.attachmentId, name: l.attachmentName || l.description, rate: l.rate, hours: l.quantity, quantity: l.quantity, unit: l.unit, amount: l.amount, billingMethod: l.billingMethod })),
+        },
+      });
+      return { ok: true, reply: `Quote ${quote.number} is now a scheduled job for ${quote.customer.name}.`, links: [{ label: "Open Schedule", href: "/schedule" }], data: { jobId: job.id } };
+    }
+    case "complete_job": {
+      const job = await prisma.job.findFirst({ where: { id: p.jobId, organizationId: orgId }, include: { customer: true, equipment: true, invoice: true } });
+      if (!job) return { ok: false, reply: "That job no longer exists." };
+      if (job.status === "Completed") return { ok: false, reply: "That job is already completed." };
+      if (!job.equipment) return { ok: false, reply: "That job no longer has a machine assigned, so I couldn't price it." };
+      const rate = job.quotedEquipmentRate ?? (job.equipment.hourlyRate || 0);
+      const charges = jobCharges(job, rate, Number(p.hours), org?.taxRate || 0);
+      if (rate !== p.rate || charges.total !== p.expectedTotal) return { ok: false, reply: "The rates changed since I prepared this, so nothing was saved. Ask again for an updated preview." };
+      const result = await prisma.$transaction(async (tx) => {
+        await tx.job.update({ where: { id: job.id }, data: { status: "Completed", completedAt: new Date(), actualHours: Number(p.hours) } });
+        await tx.equipment.update({ where: { id: job.equipment!.id }, data: { hourMeter: (job.equipment!.hourMeter || 0) + Number(p.hours) } });
+        if (job.invoice) return null;
+        return tx.invoice.create({
+          data: {
+            number: await allocateInvoiceNumber(tx, orgId), status: "Draft", organizationId: orgId, customerId: job.customerId, jobId: job.id,
+            notes: org?.defaultNotes || null, subtotal: charges.subtotal, taxRate: charges.taxRate, taxAmount: charges.taxAmount, total: charges.total,
+            lines: { create: charges.lines },
+          },
+        });
+      });
+      if (!result) return { ok: true, reply: `"${job.title}" is marked completed. It already had an invoice, so I didn't make another.`, links: [{ label: "Open Invoices", href: "/invoices" }], data: { jobId: job.id } };
+      return { ok: true, reply: `"${job.title}" is completed and draft invoice ${result.number} (${formatMoney(result.total, currency)}) is ready to review. It hasn't been sent.`, links: [{ label: `Open invoice ${result.number}`, href: "/invoices" }], data: { jobId: job.id, invoiceId: result.id, invoiceNumber: result.number } };
+    }
+    case "create_invoice": {
+      const job = await prisma.job.findFirst({ where: { id: p.jobId, organizationId: orgId }, include: { customer: true, equipment: true, invoice: true } });
+      if (!job) return { ok: false, reply: "That job no longer exists." };
+      if (job.invoice) return { ok: false, reply: `That job already has invoice ${job.invoice.number}.` };
+      const rate = job.quotedEquipmentRate ?? (job.equipment?.hourlyRate || 0);
+      const charges = jobCharges(job, rate, job.actualHours || 0, org?.taxRate || 0);
+      if (rate !== p.rate || charges.total !== p.expectedTotal) return { ok: false, reply: "The figures changed since I prepared this, so nothing was saved. Ask again for an updated preview." };
+      const inv = await prisma.$transaction(async (tx) => tx.invoice.create({
+        data: {
+          number: await allocateInvoiceNumber(tx, orgId), status: "Draft", organizationId: orgId, customerId: job.customerId, jobId: job.id,
+          notes: job.completionNotes || org?.defaultNotes || null, subtotal: charges.subtotal, taxRate: charges.taxRate, taxAmount: charges.taxAmount, total: charges.total,
+          lines: { create: charges.lines },
+        },
+      }));
+      return { ok: true, reply: `Draft invoice ${inv.number} (${formatMoney(inv.total, currency)}) is ready to review. It hasn't been sent.`, links: [{ label: `Open invoice ${inv.number}`, href: "/invoices" }], data: { invoiceId: inv.id, invoiceNumber: inv.number } };
+    }
+  }
+  return { ok: false, reply: "I can't do that kind of change." };
+}
+
+function jobCharges(job: { equipment: { name: string; unitNumber: string } | null; attachmentUsage: unknown; fuelCost: number | null }, rate: number, hours: number, taxRate: number) {
+  const attachments = Array.isArray(job.attachmentUsage)
+    ? (job.attachmentUsage as any[]).map((a) => ({ id: a.id, name: a.name, rate: Number(a.rate) || 0, hours: Number(a.hours ?? a.quantity) || 0 }))
+    : [];
+  return calculateJobCharges({
+    equipmentName: job.equipment?.name, equipmentUnit: job.equipment?.unitNumber, equipmentRate: rate,
+    actualHours: hours, attachments, fuelCost: job.fuelCost, taxRate,
+  });
+}
+
+function linksFor(tool: string, result: any): LinkOut[] {
+  if (result?.invoiceNumber) return [{ label: `Open invoice ${result.invoiceNumber}`, href: "/invoices" }];
+  if (tool === "create_quote") return [{ label: "Open Quotes", href: "/quotes" }];
+  if (tool === "create_customer") return [{ label: "Open Customers", href: "/customers" }];
+  return [{ label: "Open Schedule", href: "/schedule" }];
+}
+
+// ---------- questions (read-only) ----------
+
+async function answerQuestion(env: Env, recs: Records, intent: string, message: string): Promise<AgentReply> {
+  const orgId = env.orgId;
+  const money = (n: number) => formatMoney(n, recs.currency);
+  const eqPick = pickMention(findMentions(message, recs.equipmentCands));
+  const custPick = pickMention(findMentions(message, recs.customerCands));
+
+  switch (intent) {
+    case "briefing": {
+      const day = extractDay(message, env.tz, env.now) || todayIn(env.tz, env.now);
+      const isToday = sameDay(day, todayIn(env.tz, env.now));
+      const [jobs, outstanding, due] = await Promise.all([
+        prisma.job.findMany({
+          where: { organizationId: orgId, status: { not: "Cancelled" }, startDate: { gte: zonedTime(day, "00:00", env.tz), lte: zonedTime(day, "23:59", env.tz) } },
+          include: { customer: { select: { name: true } }, equipment: { select: { name: true } } }, orderBy: { startDate: "asc" },
+        }),
+        outstandingInvoices(orgId),
+        maintenanceDue(orgId),
+      ]);
+      const label = isToday ? "today" : `on ${formatDay(day)}`;
+      const jobLines = jobs.map((j) => `• ${clockLabel(j.startDate!, env.tz)}${j.title} – ${j.customer.name}${j.equipment ? `, ${j.equipment.name}` : ", no machine assigned"} (${j.status})`);
+      const parts = [jobs.length ? `${jobs.length} job${jobs.length === 1 ? "" : "s"} ${label}:\n${jobLines.join("\n")}` : `No jobs scheduled ${label}.`];
+      if (isToday) {
+        parts.push(outstanding.invoices.length ? `Unpaid invoices: ${outstanding.invoices.length}, ${money(outstanding.total)} outstanding${outstanding.overdue ? ` (${outstanding.overdue} overdue)` : ""}.` : "No unpaid invoices.");
+        parts.push(due.length ? `Maintenance: ${due.map((d) => `${d.name} (${d.status.toLowerCase()})`).join(", ")}.` : "No maintenance due.");
+      }
+      return { reply: parts.join("\n\n"), links: [{ label: "Open Schedule", href: "/schedule" }] };
+    }
+    case "outstanding": {
+      const o = await outstandingInvoices(orgId);
+      if (!o.invoices.length) return { reply: `Nothing outstanding. Every issued invoice is paid.${o.drafts ? ` (${o.drafts} draft invoice${o.drafts === 1 ? " hasn't" : "s haven't"} been issued yet.)` : ""}`, links: [{ label: "Open Invoices", href: "/invoices" }] };
+      const list = o.invoices.slice(0, 10).map((i) => `• ${i.number} – ${i.customer}: ${money(i.balance)}${i.status === "Overdue" ? " (overdue)" : ""}`);
+      return {
+        reply: `${money(o.total)} outstanding across ${o.invoices.length} invoice${o.invoices.length === 1 ? "" : "s"}:\n${list.join("\n")}${o.invoices.length > 10 ? `\n…and ${o.invoices.length - 10} more.` : ""}${o.drafts ? `\n\n${o.drafts} draft invoice${o.drafts === 1 ? " is" : "s are"} not issued yet and not counted.` : ""}`,
+        links: [{ label: "Open Invoices", href: "/invoices" }],
+      };
+    }
+    case "maintenance": {
+      const due = await maintenanceDue(orgId);
+      if (!due.length) return { reply: "No machines are overdue or due for service in the next two weeks, based on the service intervals you've set.", links: [{ label: "Open Maintenance", href: "/maintenance" }] };
+      return { reply: `Service needed:\n${due.map((d) => `• ${d.name}: ${d.status}${d.detail ? ` – ${d.detail}` : ""}`).join("\n")}`, links: [{ label: "Open Maintenance", href: "/maintenance" }] };
+    }
+    case "availability": {
+      const day = extractDay(message, env.tz, env.now) || todayIn(env.tz, env.now);
+      const machines = eqPick.match ? recs.equipment.filter((e) => e.id === eqPick.match!.id) : recs.equipment;
+      if (!machines.length) return { reply: "You don't have any machines saved yet.", links: [{ label: "Open Equipment", href: "/equipment" }] };
+      const jobs = await prisma.job.findMany({
+        where: { organizationId: orgId, equipmentId: { in: machines.map((m) => m.id) }, status: OPEN_JOB, startDate: { gte: zonedTime(day, "00:00", env.tz), lte: zonedTime(day, "23:59", env.tz) } },
+        include: { customer: { select: { name: true } } },
+      });
+      const lines = machines.map((m) => {
+        const booked = jobs.filter((j) => j.equipmentId === m.id);
+        if (m.status !== "Available" && m.status !== "In Use") return `• ${equipmentLabel(m)}: ${m.status.toLowerCase()}`;
+        return booked.length ? `• ${equipmentLabel(m)}: booked (${booked.map((b) => b.customer.name).join(", ")})` : `• ${equipmentLabel(m)}: free`;
+      });
+      return { reply: `${sameDay(day, todayIn(env.tz, env.now)) ? "Today" : formatDay(day)}:\n${lines.join("\n")}` };
+    }
+    case "rates": {
+      const machines = eqPick.match ? recs.equipment.filter((e) => e.id === eqPick.match!.id) : recs.equipment;
+      if (!machines.length) return { reply: "You don't have any machines saved yet.", links: [{ label: "Open Equipment", href: "/equipment" }] };
+      const atts = await prisma.attachment.findMany({ where: { organizationId: orgId, equipmentId: { in: machines.map((m) => m.id) } }, select: { name: true, rate: true, billingMethod: true, equipmentId: true } });
+      const lines = machines.map((m) => {
+        const rate = [m.hourlyRate ? `${money(m.hourlyRate)}/h` : null, m.dailyRate ? `${money(m.dailyRate)}/day` : null].filter(Boolean).join(", ") || "no rate saved";
+        const a = atts.filter((x) => x.equipmentId === m.id).map((x) => `${x.name} ${x.rate ? `${money(x.rate)}/${x.billingMethod === "daily" ? "day" : x.billingMethod === "per-job" ? "job" : "h"}` : "no rate"}`);
+        return `• ${equipmentLabel(m)}: ${rate}${a.length ? ` · attachments: ${a.join(", ")}` : ""}`;
+      });
+      return { reply: lines.join("\n"), links: [{ label: "Open Equipment", href: "/equipment" }] };
+    }
+    case "find_customer": {
+      const ids = custPick.match ? [custPick.match.id] : (custPick.ambiguous || []).map((m) => m.id);
+      if (!ids.length) {
+        return { reply: recs.customers.length ? `I couldn't find that customer. You have ${recs.customers.length}: ${recs.customers.slice(0, 8).map((c) => c.name).join(", ")}${recs.customers.length > 8 ? "…" : ""}.` : "You don't have any customers yet.", links: [{ label: "Open Customers", href: "/customers" }] };
+      }
+      const found = await prisma.customer.findMany({
+        where: { id: { in: ids }, organizationId: orgId },
+        include: { jobs: { where: { status: OPEN_JOB }, select: { id: true } }, invoices: { where: { status: { notIn: ["Paid", "Void", "Draft"] } }, select: { total: true, amountPaid: true } } },
+      });
+      const lines = found.map((c) => {
+        const owing = c.invoices.reduce((s, i) => s + Math.max(0, i.total - i.amountPaid), 0);
+        const contact = [c.phone, c.email].filter(Boolean).join(" · ") || "no phone or email saved";
+        return `• ${c.name}${c.company ? ` (${c.company})` : ""}: ${contact}. ${c.jobs.length} open job${c.jobs.length === 1 ? "" : "s"}, ${money(owing)} owing.`;
+      });
+      return { reply: lines.join("\n"), links: [{ label: "Open Customers", href: "/customers" }] };
+    }
+    case "find_job": {
+      const jobs = await prisma.job.findMany({
+        where: { organizationId: orgId, status: OPEN_JOB, ...(custPick.match ? { customerId: custPick.match.id } : {}) },
+        include: { customer: { select: { name: true } }, equipment: { select: { name: true } } }, orderBy: { startDate: "asc" }, take: 10,
+      });
+      if (!jobs.length) return { reply: custPick.match ? `${custPick.match.label} has no open jobs.` : "You have no open jobs.", links: [{ label: "Open Schedule", href: "/schedule" }] };
+      return { reply: `Open jobs:\n${jobs.map((j) => `• ${j.title}${j.startDate ? ` – ${describeInstant(j.startDate, env.tz, true)}` : " – no date"}${j.equipment ? `, ${j.equipment.name}` : ""} (${j.status})`).join("\n")}`, links: [{ label: "Open Schedule", href: "/schedule" }] };
+    }
+    case "find_equipment":
+    default: {
+      if (!recs.equipment.length) return { reply: "You don't have any machines saved yet.", links: [{ label: "Open Equipment", href: "/equipment" }] };
+      return { reply: `Your machines:\n${recs.equipment.map((e) => `• ${equipmentLabel(e)}: ${e.status}${e.hourMeter != null ? `, ${fmtNum(e.hourMeter)} h` : ""}`).join("\n")}`, links: [{ label: "Open Equipment", href: "/equipment" }] };
+    }
+  }
+}
+
+async function outstandingInvoices(orgId: string) {
+  const [invoices, drafts] = await Promise.all([
+    prisma.invoice.findMany({ where: { organizationId: orgId, status: { notIn: ["Paid", "Void", "Draft"] } }, include: { customer: { select: { name: true } } } }),
+    prisma.invoice.count({ where: { organizationId: orgId, status: "Draft" } }),
+  ]);
+  const rows = invoices
+    .map((i) => ({ number: i.number, customer: i.customer.name, status: i.status, balance: round2(Math.max(0, i.total - i.amountPaid)) }))
+    .filter((i) => i.balance > 0)
+    .sort((a, b) => b.balance - a.balance);
+  return { invoices: rows, total: round2(rows.reduce((s, i) => s + i.balance, 0)), overdue: rows.filter((r) => r.status === "Overdue").length, drafts };
+}
+
+async function maintenanceDue(orgId: string) {
+  const equipment = await prisma.equipment.findMany({
+    where: { organizationId: orgId },
+    include: { maintenanceRecords: { orderBy: { serviceDate: "desc" }, take: 1, select: { serviceDate: true, hourMeterAtService: true, nextServiceHours: true, nextServiceDate: true } } },
+  });
+  return equipment
+    .map((e) => {
+      const status = computeServiceStatus(e);
+      const rec = e.maintenanceRecords[0];
+      const nextDate = rec?.nextServiceDate ?? e.nextMaintenanceDue;
+      const nextHours = rec?.nextServiceHours ?? (e.maintenanceIntervalHours && e.hourMeter ? e.hourMeter + e.maintenanceIntervalHours : null);
+      const detail = [nextDate ? `date ${new Date(nextDate).toLocaleDateString("en-CA", { month: "short", day: "numeric" })}` : null, nextHours != null ? `at ${fmtNum(nextHours)} h (now ${fmtNum(e.hourMeter ?? 0)} h)` : null].filter(Boolean).join(", ");
+      return { name: equipmentLabel(e), status, detail };
+    })
+    .filter((e) => e.status === "Overdue" || e.status === "Due soon");
+}
+
+// ---------- fixed replies ----------
+
+function helpReply(): AgentReply {
+  return {
+    reply: "I work from your own customers, machines and saved rates, and I always show you a preview before saving anything. I can:\n• schedule, move or finish jobs\n• draft quotes and invoices\n• add customers\n• answer questions: today's jobs, unpaid invoices, machine rates, availability, service due\n\nI don't send emails, record payments or delete anything.",
+    options: [
+      { label: "What's on today?", message: "What's on today?" },
+      { label: "Who hasn't paid?", message: "Who hasn't paid?" },
+      { label: "Which equipment needs service?", message: "Which equipment needs service?" },
+    ],
+  };
+}
+
+function unknownReply(): AgentReply {
+  return {
+    reply: "Sorry, I didn't catch what you need. Try one of these, using your own customer and machine names:\n• \"Book Smith tomorrow at 7 with the excavator\"\n• \"Quote Smith 8 hours on the excavator\"\n• \"Finish the Smith job, we worked 6 hours\"\n• \"Who hasn't paid?\"",
+    options: [{ label: "What can you do?", message: "What can you do?" }],
+  };
+}
+
+function dayOptions(): Option[] {
+  return [{ label: "Today", choice: { field: "day", id: "today" } }, { label: "Tomorrow", choice: { field: "day", id: "tomorrow" } }];
+}
+
+// ---------- small helpers ----------
+
+function stripScratch(d: Draft): Draft {
+  const out: any = {};
+  for (const [k, v] of Object.entries(d)) if (!k.startsWith("_") && v !== undefined) out[k] = v;
+  return out;
+}
+function round2(n: number) { return Math.round(n * 100) / 100; }
+function fmtNum(n: number) { return new Intl.NumberFormat("en-CA", { maximumFractionDigits: 1 }).format(n); }
+function taxLabel(rate: number) { return rate ? `Tax (${+(rate * 100).toFixed(3)}%)` : "Tax"; }
+function sameDay(a: LocalDay, b: LocalDay) { return a.y === b.y && a.m === b.m && a.d === b.d; }
+function clockOf(date: Date, tz: string) {
+  const f = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "numeric", hourCycle: "h23" }).formatToParts(date);
+  const h = Number(f.find((p) => p.type === "hour")?.value || 0) % 24;
+  const m = Number(f.find((p) => p.type === "minute")?.value || 0);
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+function clockLabel(date: Date, tz: string) {
+  const c = clockOf(date, tz);
+  return c === "00:00" ? "" : `${formatClock(c)} – `;
+}
+function describeInstant(date: Date, tz: string, short = false, timeSet = true) {
+  const day = formatDay(localDayOf(date, tz));
+  const c = clockOf(date, tz);
+  const dayText = short ? day.replace(/, \d{4}$/, "") : day;
+  return timeSet && c !== "00:00" ? `${dayText} at ${formatClock(c)}` : dayText;
+}

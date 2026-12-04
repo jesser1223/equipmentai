@@ -1,6 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Calendar as CalendarIcon } from "lucide-react";
+import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader } from "@/components/ui/page";
 import { Pencil, Plus, Trash2, CheckCircle } from "lucide-react";
 import { calculateJobCharges } from "@/lib/job-billing";
 import { Modal } from "@/components/ui/modal";
@@ -105,17 +108,28 @@ export default function SchedulePage() {
     setShowForm(true);
   };
 
+  const router = useRouter();
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [notice, setNotice] = useState<{ message: string; tone: "success" | "error" } | null>(null);
   const load = async () => {
-    const [j, c, e, s] = await Promise.all([
-      fetch("/api/jobs").then((r) => r.json()),
-      fetch("/api/customers").then((r) => r.json()),
-      fetch("/api/equipment").then((r) => r.json()),
-      fetch("/api/settings").then((r) => r.json()).catch(() => ({})),
-    ]);
-    setJobs(Array.isArray(j) ? j : []);
-    setCustomers(Array.isArray(c) ? c.filter((customer: any) => !customer.archivedAt) : []);
-    setEquipment(Array.isArray(e) ? e : []);
-    if (s?.taxRate != null) setTaxRate(Number(s.taxRate));
+    try {
+      const [j, c, e, s] = await Promise.all([
+        fetch("/api/jobs").then((r) => r.json()),
+        fetch("/api/customers").then((r) => r.json()),
+        fetch("/api/equipment").then((r) => r.json()),
+        fetch("/api/settings").then((r) => r.json()).catch(() => ({})),
+      ]);
+      setLoadError(!Array.isArray(j));
+      setJobs(Array.isArray(j) ? j : []);
+      setCustomers(Array.isArray(c) ? c.filter((customer: any) => !customer.archivedAt) : []);
+      setEquipment(Array.isArray(e) ? e : []);
+      if (s?.taxRate != null) setTaxRate(Number(s.taxRate));
+    } catch {
+      setLoadError(true);
+    } finally {
+      setLoading(false);
+    }
   };
 
   useEffect(() => { load(); }, []);
@@ -204,12 +218,16 @@ export default function SchedulePage() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold">Schedule</h1>
-        <button onClick={openCreate} className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground">
-          <Plus className="h-4 w-4" /> Schedule a Job
-        </button>
-      </div>
+      <PageHeader
+        title="Schedule"
+        description="Book jobs, assign machines, and mark work complete to bill it."
+        actions={
+          <button onClick={openCreate} className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground hover:opacity-90">
+            <Plus className="h-4 w-4" /> Schedule a job
+          </button>
+        }
+      />
+      {notice && <Notice message={notice.message} tone={notice.tone} onClose={() => setNotice(null)} />}
 
       <section>
         <h2 className="mb-3 text-sm font-semibold text-muted-foreground">Schedule Overview</h2>
@@ -232,23 +250,41 @@ export default function SchedulePage() {
 
       <section>
         <h2 className="mb-3 text-sm font-semibold text-muted-foreground">Scheduled Jobs</h2>
-        {filtered.length === 0 ? (
+        {loading ? (
+          <div className="rounded-xl border border-border bg-card"><LoadingRows /></div>
+        ) : loadError ? (
+          <div className="rounded-xl border border-border bg-card"><ErrorState message="We couldn't load your jobs." onRetry={load} /></div>
+        ) : jobs.length === 0 ? (
+          <div className="rounded-xl border border-border bg-card">
+            <EmptyState
+              icon={CalendarIcon}
+              title="No jobs scheduled yet"
+              description={customers.length ? "Book your first job, or ask the AI assistant: “Book Smith tomorrow at 7 with the excavator”." : "Add a customer first, then book jobs for them."}
+              action={customers.length ? "Schedule a job" : "Add a customer"}
+              href={customers.length ? undefined : "/customers"}
+              onAction={customers.length ? openCreate : undefined}
+            />
+          </div>
+        ) : filtered.length === 0 ? (
           <div className="rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground">No jobs match the filter.</div>
         ) : (
           <div className="space-y-2">
             {filtered.map((j) => (
-              <div key={j.id} className="flex items-start justify-between rounded-xl border border-border bg-card p-4">
-                <div>
+              <div key={j.id} className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:flex-row sm:items-start sm:justify-between">
+                <div className="min-w-0">
                   <div className="font-medium">{j.title}</div>
                   <div className="text-sm text-muted-foreground">{j.customer?.name || "No customer"} · {j.location || "No job-site address"}</div>
                   <div className="text-xs text-muted-foreground">
-                    {j.startDate ? new Date(j.startDate).toLocaleDateString() : "Unscheduled"}
+                    {j.startDate ? new Date(j.startDate).toLocaleDateString("en-CA", { weekday: "short", month: "short", day: "numeric" }) + (new Date(j.startDate).getHours() || new Date(j.startDate).getMinutes() ? ` at ${new Date(j.startDate).toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit" })}` : "") : "Unscheduled"}
                     {j.endDate ? ` – ${new Date(j.endDate).toLocaleDateString()}` : ""}
                     {" · "}{j.status}
                     {j.equipment ? ` · ${j.equipment.name}` : ""}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
+                  {j.invoice && (
+                    <span className="rounded-full bg-success/10 px-2.5 py-1 text-xs text-success">Invoice {j.invoice.number}</span>
+                  )}
                   {j.status !== "Completed" && (
                     <button
                       onClick={() => {
@@ -272,7 +308,7 @@ export default function SchedulePage() {
                         });
                         setToComplete(j);
                       }}
-                      className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-white/5"
+                      className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5"
                     >
                       <CheckCircle className="mr-1 inline h-3.5 w-3.5" /> Complete
                     </button>
@@ -281,19 +317,20 @@ export default function SchedulePage() {
                     <button
                       onClick={async () => {
                         const res = await fetch(`/api/jobs/${j.id}/invoice-draft`, { method: "POST" });
-                        const data = await res.json();
+                        const data = await res.json().catch(() => ({}));
                         if (res.ok) {
-                          window.location.href = "/invoices";
+                          router.push("/invoices");
                         } else {
-                          alert(data.error || "Could not create invoice draft");
+                          setNotice({ message: data.error || "Could not create the invoice draft.", tone: "error" });
+                          window.scrollTo({ top: 0, behavior: "smooth" });
                         }
                       }}
                       className="rounded-lg bg-accent px-3 py-1.5 text-xs text-accent-foreground"
                     >
-                      Create Invoice Draft
+                      Create invoice draft
                     </button>
                   )}
-                  <button onClick={() => openEdit(j)} className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-white/5">
+                  <button onClick={() => openEdit(j)} className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5">
                     <Pencil className="mr-1 inline h-3.5 w-3.5" /> Edit
                   </button>
                   <button onClick={() => { setDeleteError(""); setToDelete(j); }} className="text-muted-foreground hover:text-danger" title="Delete">

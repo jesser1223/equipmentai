@@ -301,7 +301,7 @@ export function EquipmentForm({
       </section>
 
       <div className="flex justify-end gap-3 pt-2">
-        <button type="button" onClick={onCancel} className="rounded-lg border border-border px-4 py-2 text-sm hover:bg-white/5">
+        <button type="button" onClick={onCancel} className="rounded-lg border border-border px-4 py-2 text-sm hover:bg-foreground/5">
           Cancel
         </button>
         <button

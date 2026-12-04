@@ -37,10 +37,15 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   if (!customer) return NextResponse.json({ error: "Customer not found or archived." }, { status: 404 });
 
   const equipmentId = body.equipmentId || null;
+  let equipmentRate: number | null = null;
   if (equipmentId) {
     const equipment = await prisma.equipment.findFirst({ where: { id: equipmentId, organizationId: orgId } });
     if (!equipment) return NextResponse.json({ error: "Equipment not found." }, { status: 404 });
+    equipmentRate = equipment.hourlyRate || null;
   }
+  // If the machine changes on a job that did not come from a quote, lock in the new machine's rate.
+  const machineChanged = equipmentId !== (result.job.equipmentId || null);
+  const quotedEquipmentRate = machineChanged && !result.job.quoteId ? equipmentRate : result.job.quotedEquipmentRate;
 
   const status = STATUSES.includes(body.status) ? body.status : "Scheduled";
   const start = body.startDate ? new Date(body.startDate) : null;
@@ -74,6 +79,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       title,
       customerId,
       equipmentId,
+      quotedEquipmentRate,
       status,
       startDate: start,
       endDate: end,

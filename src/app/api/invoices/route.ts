@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@/auth";
 import { blockedOrganizationResponse } from "@/lib/access-guard";
 import { prisma } from "@/lib/prisma";
+import { allocateInvoiceNumber } from "@/lib/numbering";
 
 export async function GET() {
   const session = await auth();
@@ -106,11 +107,9 @@ export async function POST(req: Request) {
   const taxAmount = Math.round(subtotal * (org.taxRate || 0) * 100) / 100;
   const total = Math.round((subtotal + taxAmount) * 100) / 100;
 
-  const number = `${org.invoicePrefix}-${String(org.nextInvoiceNum).padStart(4, "0")}`;
-
-  const invoice = await prisma.invoice.create({
+  const invoice = await prisma.$transaction(async (tx) => tx.invoice.create({
     data: {
-      number,
+      number: await allocateInvoiceNumber(tx, orgId),
       organizationId: orgId,
       customerId: body.customerId,
       jobId: body.jobId || null,
@@ -123,12 +122,7 @@ export async function POST(req: Request) {
       lines: { create: lines },
     },
     include: { lines: true, customer: true },
-  });
-
-  await prisma.organization.update({
-    where: { id: orgId },
-    data: { nextInvoiceNum: org.nextInvoiceNum + 1 },
-  });
+  }));
 
   return NextResponse.json(invoice);
 }
