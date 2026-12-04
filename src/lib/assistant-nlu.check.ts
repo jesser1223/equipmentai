@@ -1,5 +1,5 @@
 // Run: npx tsx src/lib/assistant-nlu.check.ts
-import { extractClock, extractDay, extractHourValues, findMentions, mentionedName, newCustomerName, pickMention, zonedTime } from "./assistant-nlu";
+import { extractBareNumber, extractClock, extractDay, extractHourValues, findMentions, mentionedName, newCustomerName, pickMention, zonedTime } from "./assistant-nlu";
 
 let failed = 0;
 function check(name: string, actual: unknown, expected: unknown) {
@@ -36,6 +36,16 @@ check("morning", extractClock("tomorrow morning"), "07:00");
 check("hours", extractHourValues("8 hours excavator and 4 hrs breaker"), [8, 4]);
 check("worked n", extractHourValues("we worked 6"), [6]);
 check("decimal", extractHourValues("7.5 hours"), [7.5]);
+check("word hours", extractHourValues("and two hours of the mulcher attachment"), [2]);
+check("word and a half", extractHourValues("two and a half hours"), [2.5]);
+check("an hour", extractHourValues("an hour of the breaker"), [1]);
+check("half hour", extractHourValues("half an hour"), [0.5]);
+check("couple hours", extractHourValues("a couple hours"), [2]);
+check("bare digit", extractBareNumber("2"), 2);
+check("bare word", extractBareNumber("two"), 2);
+check("bare about", extractBareNumber("about 3.5"), 3.5);
+check("bare words half", extractBareNumber("four and a half"), 4.5);
+check("not bare", extractBareNumber("the mulcher"), null);
 
 // The saved instant must read back as 7:00 on that day in the user's zone, winter and summer.
 const clockIn = (d: Date, zone: string) => new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);

@@ -224,6 +224,8 @@ function ManageCompany({ org, onClose, onDone }: { org: Org; onClose: () => void
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "That didn't save. Please try again.");
       onDone(message);
+      // Let the header refresh its "days left" chip straight away.
+      window.dispatchEvent(new Event("billing-changed"));
       onClose();
     } catch (e: any) {
       setError(e.message || "That didn't save. Please try again.");

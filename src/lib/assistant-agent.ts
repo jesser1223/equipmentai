@@ -4,7 +4,7 @@
 import { prisma } from "@/lib/prisma";
 import { detectIntent, normalize } from "@/lib/assistant";
 import {
-  Candidate, LocalDay, Mention, extractClock, extractDay, extractEmail, extractHourValues, extractPhone,
+  Candidate, LocalDay, Mention, extractClock, extractDay, extractEmail, extractBareNumber, extractHourValues, extractPhone,
   findMentions, formatClock, formatDay, formatMoney, localDayOf, mentionedName, newCustomerName, pickMention, todayIn, zonedTime,
 } from "@/lib/assistant-nlu";
 import { calculateJobCharges } from "@/lib/job-billing";
@@ -38,6 +38,7 @@ type Draft = {
   quoteId?: string;
   hours?: number;
   attachmentHours?: number;
+  noAttachment?: boolean;
   day?: LocalDay;
   time?: string;
   newCustomer?: { name: string; email?: string | null; phone?: string | null };
@@ -62,7 +63,7 @@ const CANCEL_RE = /^(no|n|nope|cancel|stop|never ?mind|forget it|don't|dont)[.! 
 // ---------- loading the company's records ----------
 
 async function loadRecords(orgId: string) {
-  const [org, customers, equipment] = await Promise.all([
+  const [org, customers, equipment, attachments] = await Promise.all([
     prisma.organization.findUnique({ where: { id: orgId }, select: { currency: true, taxRate: true, name: true } }),
     prisma.customer.findMany({ where: { organizationId: orgId, archivedAt: null }, select: { id: true, name: true, company: true }, orderBy: { name: "asc" }, take: 500 }),
     prisma.equipment.findMany({
@@ -71,6 +72,7 @@ async function loadRecords(orgId: string) {
       orderBy: { name: "asc" },
       take: 200,
     }),
+    prisma.attachment.findMany({ where: { organizationId: orgId }, select: { id: true, name: true, rate: true, billingMethod: true, equipmentId: true }, take: 500 }),
   ]);
   const customerCands: Candidate[] = customers.map((c) => ({ id: c.id, label: c.name, aliases: [c.name, c.company || ""] }));
   const equipmentCands: Candidate[] = equipment.map((e) => ({
@@ -78,9 +80,12 @@ async function loadRecords(orgId: string) {
     label: equipmentLabel(e),
     aliases: [e.name, e.unitNumber, e.category, e.make || "", e.model || "", `${e.make || ""} ${e.model || ""}`.trim(), `${e.name} ${e.unitNumber}`],
   }));
-  return { org, currency: org?.currency || "CAD", taxRate: org?.taxRate || 0, customers, equipment, customerCands, equipmentCands };
+  const attachmentCands: Candidate[] = attachments.map((x) => ({ id: x.id, label: x.name, aliases: [x.name] }));
+  return { org, currency: org?.currency || "CAD", taxRate: org?.taxRate || 0, customers, equipment, attachments, customerCands, equipmentCands, attachmentCands };
 }
 type Records = Awaited<ReturnType<typeof loadRecords>>;
+
+const hoursText = (n: number) => `${n} hour${n === 1 ? "" : "s"}`;
 
 function equipmentLabel(e: { name: string; unitNumber?: string | null }) {
   return e.unitNumber && !e.name.toLowerCase().includes(e.unitNumber.toLowerCase()) ? `${e.name} (${e.unitNumber})` : e.name;
@@ -189,12 +194,29 @@ function absorb(env: Env, recs: Records, draft: Draft, message: string, isFollow
     (d as any)._unknownMachine = unknownMachine[1].replace(/\s+(for|on|at|tomorrow|today|next|this)\b.*$/i, "").trim();
   }
 
+  // Attachments: "and 2 hours of the mulcher", "without the mulcher".
+  const attachment = pickMention(findMentions(message, recs.attachmentCands));
+  const dropAttachment = (/\b(without|remove|drop|take off|leave off)\b/.test(text) && (!!attachment.match || /\battachments?\b/.test(text))) || /\bno attachments?\b/.test(text);
+  // "with the mulcher" names an attachment, not an unknown machine.
+  if (attachment.match) delete (d as any)._unknownMachine;
+  if (dropAttachment) {
+    d.attachmentId = undefined;
+    d.attachmentHours = undefined;
+    d.noAttachment = true;
+  } else if (attachment.match) {
+    if (attachment.match.id !== d.attachmentId) d.attachmentHours = undefined;
+    d.attachmentId = attachment.match.id;
+    d.noAttachment = false;
+  }
+  const aboutAttachment = !dropAttachment && (!!attachment.match || /\battachments?\b/.test(text));
+
   const hours = extractHourValues(message);
-  if (!hours.length && awaiting === "hours") {
-    const bare = text.match(/^(\d+(?:\.\d+)?)$/);
-    if (bare) hours.push(Number(bare[1]));
+  if (!hours.length && (awaiting === "hours" || awaiting === "attachmentHours")) {
+    const bare = extractBareNumber(message);
+    if (bare != null) hours.push(bare);
   }
   if (awaiting === "attachmentHours" && hours.length) d.attachmentHours = hours[0];
+  else if (hours.length === 1 && aboutAttachment && draft.hours) d.attachmentHours = hours[0];
   else {
     if (hours[0] != null) d.hours = hours[0];
     if (hours[1] != null) d.attachmentHours = hours[1];
@@ -308,23 +330,25 @@ async function plan(env: Env, recs: Records, ctx: AgentContext, draft: Draft): P
         return { result: { reply: `${eq.name} has no hourly rate saved, so I can't price a quote for it. Add the rate on the Equipment page, then ask again.`, links: [{ label: "Open Equipment", href: "/equipment" }] }, context: { ...ctx, draft: stripScratch(draft) } };
       }
       if (!draft.hours) return ask("hours", `How many hours of ${eq.name} work should I quote?`);
-      const attachments = await prisma.attachment.findMany({ where: { organizationId: env.orgId, equipmentId: eq.id }, select: { id: true, name: true, rate: true, billingMethod: true } });
-      if (!draft.attachmentId && attachments.length) {
-        const att = pickMention(findMentions(scratch._message || "", attachments.map((a) => ({ id: a.id, label: a.name, aliases: [a.name] }))));
-        if (att.match) draft.attachmentId = att.match.id;
+      const att = recs.attachments.find((a) => a.id === draft.attachmentId);
+      if (att && att.equipmentId !== eq.id) {
+        const owner = recs.equipment.find((x) => x.id === att.equipmentId);
+        return {
+          result: { reply: `The ${att.name} is set up on ${owner ? equipmentLabel(owner) : "another machine"}, not the ${eq.name}, so I left it off. Say "use the ${owner?.name || "other machine"}" to switch machines, or add the attachment to the ${eq.name} on the Equipment page.` },
+          context: { ...ctx, draft: stripScratch({ ...draft, attachmentId: undefined, attachmentHours: undefined }) },
+        };
       }
-      const att = attachments.find((a) => a.id === draft.attachmentId);
       if (att && !att.rate) return { result: { reply: `${att.name} has no rate saved. Add it on the Equipment page or ask for the quote without it.` }, context: { ...ctx, draft: stripScratch({ ...draft, attachmentId: undefined }) } };
       if (att && !draft.attachmentHours) return ask("attachmentHours", `How many hours of the ${att.name}?`);
       const customer = recs.customers.find((x) => x.id === draft.customerId)!;
       const lines: (CardLine & Record<string, unknown>)[] = [{
-        description: `${eq.name}${eq.unitNumber ? ` (${eq.unitNumber})` : ""} – ${draft.hours} hours`,
+        description: `${eq.name}${eq.unitNumber ? ` (${eq.unitNumber})` : ""} – ${hoursText(draft.hours!)}`,
         quantity: draft.hours, unit: "hours", rate: eq.hourlyRate, amount: round2(draft.hours * eq.hourlyRate),
         equipmentId: eq.id, lineType: "equipment", billingMethod: "hourly",
       }];
       if (att && draft.attachmentHours) {
         lines.push({
-          description: `${att.name} – ${draft.attachmentHours} hours`, quantity: draft.attachmentHours, unit: "hours", rate: att.rate,
+          description: `${att.name} – ${hoursText(draft.attachmentHours)}`, quantity: draft.attachmentHours, unit: "hours", rate: att.rate,
           amount: round2(draft.attachmentHours * att.rate), attachmentId: att.id, lineType: "attachment", billingMethod: att.billingMethod || "hourly", attachmentName: att.name,
         });
       }

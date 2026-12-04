@@ -2,6 +2,16 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { AlertTriangle, CheckCircle2, ChevronRight, FileText, Receipt, Truck, Wrench, type LucideIcon } from "lucide-react";
+import { Panel } from "@/components/ui/page";
+
+const ATTENTION_ICON: Record<string, { icon: LucideIcon; tone: string }> = {
+  unassigned: { icon: Truck, tone: "bg-warning/15 text-warning" },
+  "overdue-maint": { icon: AlertTriangle, tone: "bg-danger/15 text-danger" },
+  "due-soon": { icon: Wrench, tone: "bg-warning/15 text-warning" },
+  "overdue-invoice": { icon: Receipt, tone: "bg-danger/15 text-danger" },
+  "draft-invoice": { icon: FileText, tone: "bg-accent/15 text-accent" },
+};
 
 export function DashboardExtras() {
   const [data, setData] = useState<any>(null);
@@ -13,50 +23,63 @@ export function DashboardExtras() {
       .catch(() => {});
   }, []);
 
-  if (!data) return null;
+  if (!data) return <div className="h-40 animate-pulse rounded-xl border border-border bg-card" />;
 
   return (
-    <div className="space-y-4">
-      {data.todayJobs?.length > 0 && (
-        <div className="rounded-xl border border-border bg-card p-4">
-          <h3 className="mb-2 text-sm font-semibold">Today’s Jobs</h3>
-          <div className="space-y-2">
-            {data.todayJobs.map((j: any) => (
-              <Link key={j.id} href="/schedule" className="block rounded-lg border border-border/60 p-2 text-sm hover:bg-foreground/5">
-                <div className="font-medium">{j.title}</div>
-                <div className="text-xs text-muted-foreground">
-                  {j.customer || "No customer"} · {j.equipment || "Unassigned"} · {j.status}
-                </div>
-                {j.location && <div className="text-xs text-muted-foreground">{j.location}</div>}
-              </Link>
-            ))}
+    <div className="space-y-6">
+      <Panel title="Needs your attention" padded={false}>
+        {data.attention?.length ? (
+          <ul className="divide-y divide-border">
+            {data.attention.map((a: any, i: number) => {
+              const style = ATTENTION_ICON[a.type] || { icon: AlertTriangle, tone: "bg-warning/15 text-warning" };
+              return (
+                <li key={i}>
+                  <Link href={a.href} className="flex items-center gap-3 px-4 py-3 text-sm hover:bg-foreground/5 sm:px-5">
+                    <span className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${style.tone}`}>
+                      <style.icon className="h-4 w-4" />
+                    </span>
+                    <span className="flex-1 font-medium">{a.label}</span>
+                    <ChevronRight className="h-4 w-4 text-muted-foreground" />
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        ) : (
+          <div className="flex items-center gap-3 px-4 py-4 text-sm text-muted-foreground sm:px-5">
+            <CheckCircle2 className="h-5 w-5 text-success" /> All caught up. Nothing needs your attention.
           </div>
-        </div>
-      )}
+        )}
+      </Panel>
 
-      {data.attention?.length > 0 && (
-        <div className="rounded-xl border border-border bg-card p-4">
-          <h3 className="mb-2 text-sm font-semibold">Attention Required</h3>
-          <div className="space-y-1">
-            {data.attention.map((a: any, i: number) => (
-              <Link key={i} href={a.href} className="block text-sm text-amber-400 hover:underline">
-                {a.label}
-              </Link>
+      {data.todayJobs?.length > 0 && (
+        <Panel title="Today" action={<Link href="/schedule" className="font-medium text-accent hover:underline">Schedule</Link>} padded={false}>
+          <ul className="divide-y divide-border">
+            {data.todayJobs.map((j: any) => (
+              <li key={j.id}>
+                <Link href="/schedule" className="block px-4 py-3 text-sm hover:bg-foreground/5 sm:px-5">
+                  <div className="font-medium">{j.title}</div>
+                  <div className="mt-0.5 text-xs text-muted-foreground">
+                    {j.customer || "No customer"} · {j.equipment || "No machine yet"} · {j.status}
+                  </div>
+                </Link>
+              </li>
             ))}
-          </div>
-        </div>
+          </ul>
+        </Panel>
       )}
 
       {data.recentActivity?.length > 0 && (
-        <div className="rounded-xl border border-border bg-card p-4">
-          <h3 className="mb-2 text-sm font-semibold">Recent Activity</h3>
-          <div className="space-y-1 text-xs text-muted-foreground">
+        <Panel title="Recent activity">
+          <ol className="relative space-y-3 border-l border-border pl-4">
             {data.recentActivity.map((a: any, i: number) => (
-              <div key={i}>{a.label}</div>
+              <li key={i} className="relative text-sm">
+                <span className="absolute -left-[21px] top-1.5 h-2 w-2 rounded-full bg-accent/70 ring-4 ring-card" />
+                {a.label}
+              </li>
             ))}
-          </div>
-          {data.note && <p className="mt-2 text-[10px] text-muted-foreground/70">{data.note}</p>}
-        </div>
+          </ol>
+        </Panel>
       )}
     </div>
   );

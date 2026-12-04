@@ -95,3 +95,63 @@ export function Notice({ message, tone = "success", onClose }: { message: string
 export function toneOf(message: string): "success" | "error" {
   return /(could not|couldn't|failed|error|not configured|cannot|can't|invalid|required|missing|denied|not found)/i.test(message) ? "error" : "success";
 }
+
+/** A titled card used to group content on a page, with an optional link or button on the right. */
+export function Panel({
+  title,
+  description,
+  action,
+  children,
+  className = "",
+  padded = true,
+}: {
+  title?: string;
+  description?: string;
+  action?: React.ReactNode;
+  children: React.ReactNode;
+  className?: string;
+  padded?: boolean;
+}) {
+  return (
+    <section className={`overflow-hidden rounded-xl border border-border bg-card ${className}`}>
+      {(title || action) && (
+        <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3 sm:px-5">
+          <div className="min-w-0">
+            {title && <h2 className="text-sm font-semibold">{title}</h2>}
+            {description && <p className="mt-0.5 text-xs text-muted-foreground">{description}</p>}
+          </div>
+          {action && <div className="shrink-0 text-xs">{action}</div>}
+        </div>
+      )}
+      <div className={padded ? "p-4 sm:p-5" : ""}>{children}</div>
+    </section>
+  );
+}
+
+const STATUS_TONES: Record<string, string> = {
+  draft: "bg-foreground/10 text-muted",
+  sent: "bg-accent/15 text-accent",
+  issued: "bg-accent/15 text-accent",
+  scheduled: "bg-accent/15 text-accent",
+  "in progress": "bg-warning/15 text-warning",
+  "partially paid": "bg-warning/15 text-warning",
+  overdue: "bg-danger/15 text-danger",
+  declined: "bg-danger/15 text-danger",
+  expired: "bg-foreground/10 text-muted-foreground",
+  void: "bg-foreground/10 text-muted-foreground",
+  cancelled: "bg-foreground/10 text-muted-foreground",
+  paid: "bg-success/15 text-success",
+  accepted: "bg-success/15 text-success",
+  completed: "bg-success/15 text-success",
+  invoiced: "bg-success/15 text-success",
+};
+
+/** Coloured pill for a record's status (Draft, Sent, Paid, Overdue…). */
+export function StatusBadge({ status }: { status: string | null | undefined }) {
+  const s = status || "—";
+  return (
+    <span className={`inline-flex items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium ${STATUS_TONES[s.toLowerCase()] || "bg-foreground/10 text-muted"}`}>
+      {s}
+    </span>
+  );
+}

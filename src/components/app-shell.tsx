@@ -37,7 +37,7 @@ const SECTIONS: { title?: string; items: NavItem[] }[] = [
 const TITLES: Record<string, string> = {
   dashboard: "Dashboard", assistant: "AI Assistant", schedule: "Schedule", equipment: "Equipment", maintenance: "Maintenance",
   utilization: "Utilization", customers: "Customers", quotes: "Quotes", invoices: "Invoices", supplies: "Supplies",
-  settings: "Company settings", billing: "Plan & billing", admin: "Approvals",
+  settings: "Company settings", billing: "Plan & billing", admin: "Companies",
 };
 
 function isActive(pathname: string, href: string) {
@@ -55,11 +55,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setDark(document.documentElement.classList.contains("dark"));
-    fetch("/api/billing/status")
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => d && setTrial(d))
-      .catch(() => {});
   }, []);
+
+  // Trial days left: refreshed on every page change and right after an admin edits a plan.
+  useEffect(() => {
+    const refresh = () =>
+      fetch("/api/billing/status", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => d && setTrial(d))
+        .catch(() => {});
+    refresh();
+    window.addEventListener("billing-changed", refresh);
+    return () => window.removeEventListener("billing-changed", refresh);
+  }, [pathname]);
 
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -74,7 +82,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   };
 
   const sections = user?.isOwner
-    ? [...SECTIONS, { title: "Platform", items: [{ href: "/admin", label: "Approvals", icon: ShieldCheck }] }]
+    ? [...SECTIONS, { title: "Platform", items: [{ href: "/admin", label: "Companies", icon: ShieldCheck }] }]
     : SECTIONS;
   const section = pathname.split("/")[1] || "dashboard";
   const title = TITLES[section] || "EquipmentAI";
@@ -94,8 +102,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       >
         <div className="flex h-16 shrink-0 items-center justify-between border-b border-border px-4">
           <Link href="/dashboard" className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-accent">
-              <Wrench className="h-5 w-5 text-accent-foreground" />
+            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-accent to-accent/60 shadow-sm">
+              <Wrench className="h-[18px] w-[18px] text-accent-foreground" />
             </div>
             <div className="leading-tight">
               <div className="text-sm font-semibold tracking-tight">EquipmentAI</div>
@@ -110,7 +118,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         <nav className="flex-1 space-y-5 overflow-y-auto p-3">
           {sections.map((s, i) => (
             <div key={s.title || i}>
-              {s.title && <div className="px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{s.title}</div>}
+              {s.title && <div className="px-3 pb-1.5 text-[10.5px] font-semibold uppercase tracking-[0.08em] text-muted-foreground/80">{s.title}</div>}
               <div className="space-y-0.5">
                 {s.items.map((item) => {
                   const active = isActive(pathname, item.href);
@@ -119,11 +127,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       key={item.href}
                       href={item.href}
                       aria-current={active ? "page" : undefined}
-                      className={`flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-colors ${
-                        active ? "bg-accent/15 text-accent" : "text-muted hover:bg-foreground/5 hover:text-foreground"
+                      className={`relative flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors ${
+                        active ? "bg-foreground/[0.06] font-semibold text-foreground" : "font-medium text-muted hover:bg-foreground/5 hover:text-foreground"
                       }`}
                     >
-                      <item.icon className="h-4 w-4 shrink-0" />
+                      {active && <span className="absolute inset-y-1.5 left-0 w-[3px] rounded-r-full bg-accent" aria-hidden />}
+                      <item.icon className={`h-4 w-4 shrink-0 ${active ? "text-accent" : ""}`} />
                       {item.label}
                     </Link>
                   );
@@ -153,7 +162,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             <button onClick={() => setOpen(true)} className="rounded-lg p-2 hover:bg-foreground/5 md:hidden" aria-label="Open menu">
               <Menu className="h-5 w-5" />
             </button>
-            <span className="truncate text-sm font-medium text-muted md:hidden">{title}</span>
+            <span className="truncate text-sm font-semibold md:hidden">{title}</span>
+            <span className="hidden truncate text-sm font-semibold md:inline">{user?.organizationName || "EquipmentAI"}</span>
+            <span className="hidden text-muted-foreground/50 md:inline" aria-hidden>·</span>
             <span className="hidden truncate text-sm text-muted-foreground md:inline">
               {new Date().toLocaleDateString("en-CA", { weekday: "long", month: "long", day: "numeric" })}
             </span>
@@ -180,7 +191,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </button>
           </div>
         </header>
-        <main className="flex-1 p-3 pb-10 sm:p-4 md:p-6">{children}</main>
+        <main className="flex-1 px-3 pb-12 pt-4 sm:px-5 md:px-8 md:pt-6">
+          <div className="mx-auto w-full max-w-[1400px]">{children}</div>
+        </main>
       </div>
     </div>
   );

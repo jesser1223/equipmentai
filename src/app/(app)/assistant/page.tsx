@@ -369,7 +369,7 @@ function ActionCard({ card, active, busy, onConfirm, onCancel }: { card: Card; a
               <span className="min-w-0">
                 {l.description}
                 <span className="block text-xs text-muted-foreground">
-                  {l.quantity} {l.unit} × {money(l.rate, card.currency)}
+                  {l.quantity} {l.quantity === 1 ? l.unit.replace(/s$/, "") : l.unit} × {money(l.rate, card.currency)}
                 </span>
               </span>
               <span className="shrink-0 tabular-nums">{money(l.amount, card.currency)}</span>

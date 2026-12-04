@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Pencil, Plus, Quote as QuoteIcon, Trash2 } from "lucide-react";
-import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader, toneOf } from "@/components/ui/page";
+import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader, toneOf, StatusBadge } from "@/components/ui/page";
 import { Modal } from "@/components/ui/modal";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { normalizeTaxRate, quoteTaxAmount, quoteTotal } from "@/lib/quotes";
@@ -162,7 +162,7 @@ export default function QuotesPage() {
                   <td className="px-4 py-3 font-medium">{q.number}</td>
                   <td className="px-4 py-3">{q.customer?.name}</td>
                   <td className="px-4 py-3">{q.jobName}</td>
-                  <td className="px-4 py-3">{q.status}</td>
+                  <td className="px-4 py-3"><StatusBadge status={q.status} /></td>
                   <td className="px-4 py-3">${q.total.toFixed(2)}</td>
                   <td className="px-4 py-3 text-right">
                     <div className="flex items-center justify-end gap-2">

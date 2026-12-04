@@ -121,7 +121,7 @@ export function MapPreview() {
   }, [loading, markers]);
 
   return (
-    <div className="relative h-[480px] overflow-hidden rounded-xl border border-border bg-card">
+    <div className="relative h-[340px] overflow-hidden rounded-xl sm:h-[400px] border border-border bg-card">
       <div ref={mapRef} className="h-full w-full" />
       {loading && (
         <div className="absolute inset-0 flex items-center justify-center bg-card text-sm text-muted-foreground">Finding the job address…</div>

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { FileText, Pencil, Plus, Trash2 } from "lucide-react";
-import { EmptyState, ErrorState, LoadingRows, PageHeader } from "@/components/ui/page";
+import { EmptyState, ErrorState, LoadingRows, PageHeader, StatusBadge } from "@/components/ui/page";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Modal } from "@/components/ui/modal";
 
@@ -484,7 +484,7 @@ export default function InvoicesPage() {
                   <td className="px-4 py-3">{inv.customer?.name}</td>
                   <td className="px-4 py-3">${inv.total.toFixed(2)}</td>
                   <td className="px-4 py-3">${inv.amountPaid.toFixed(2)}</td>
-                  <td className="px-4 py-3">{inv.status}</td>
+                  <td className="px-4 py-3"><StatusBadge status={inv.status} /></td>
                   <td className="px-4 py-3 text-right space-x-3">
                     <button
                       onClick={() => {

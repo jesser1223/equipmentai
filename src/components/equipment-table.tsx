@@ -24,7 +24,7 @@ export function EquipmentTable() {
   return (
     <div className="overflow-hidden rounded-xl border border-border bg-card">
       <div className="flex items-center justify-between border-b border-border px-6 py-4">
-        <h2 className="text-sm font-semibold">Equipment Status</h2>
+        <h2 className="text-sm font-semibold">Fleet status</h2>
         <span className="text-xs text-muted-foreground">{items.length} assets</span>
       </div>
 

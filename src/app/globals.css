@@ -82,8 +82,56 @@ html:not(.dark) .app-shell .text-amber-100 { color: #78350f; }
 html:not(.dark) .app-shell .shadow-2xl,
 html:not(.dark) .app-shell .shadow-lg { --tw-shadow-color: rgb(15 23 42 / 0.08); }
 
+/* Dark mode for the app: calmer, more neutral surfaces than the marketing site. */
 .dark .app-shell {
+  --color-background: #0a0d13;
+  --color-card: #11151d;
+  --color-card-foreground: #f1f5f9;
+  --color-foreground: #f1f5f9;
+  --color-border: rgba(148, 163, 184, 0.13);
+  --color-muted: #a3adbd;
+  --color-muted-foreground: #737d8f;
+  --color-sidebar: #0d1017;
   color-scheme: dark;
+}
+
+/* Cards: a hairline shadow so panels sit cleanly on the page. */
+@layer components {
+  .app-shell .bg-card {
+    box-shadow: 0 1px 2px rgb(0 0 0 / 0.18);
+  }
+  html:not(.dark) .app-shell .bg-card {
+    box-shadow: 0 1px 2px rgb(15 23 42 / 0.05), 0 1px 1px rgb(15 23 42 / 0.03);
+  }
+}
+
+/* Headings and numbers. */
+.app-shell h1,
+.app-shell h2,
+.app-shell h3 {
+  letter-spacing: -0.01em;
+}
+.app-shell {
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Table headers: quiet, consistent band. */
+.app-shell thead {
+  background: color-mix(in srgb, var(--color-foreground) 2.5%, transparent);
+}
+.app-shell thead th {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+}
+.app-shell tbody td {
+  vertical-align: middle;
+}
+
+/* Thin, unobtrusive scrollbars inside the app. */
+.app-shell * {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--color-foreground) 18%, transparent) transparent;
 }
 
 /* Tables scroll sideways on phones instead of squashing. */

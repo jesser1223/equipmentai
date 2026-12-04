@@ -129,14 +129,41 @@ export function extractPhone(raw: string) {
 // ---------- numbers ----------
 
 /** Hours of work, e.g. "8 hours", "6.5 hrs", "worked 7". First value = machine, second = attachment. */
+const NUMBER_WORDS: Record<string, number> = {
+  one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+  eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, eighteen: 18, twenty: 20,
+  thirty: 30, forty: 40, fifty: 50,
+};
+
+/** "two and a half hours" → "2.5 hours", "an hour" → "1 hour", "a couple hours" → "2 hours". */
+export function numbersFromWords(text: string) {
+  let t = text.replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|eighteen|twenty|thirty|forty|fifty)\b/g, (w) => String(NUMBER_WORDS[w]));
+  t = t.replace(/\b(\d+)\s+and\s+a\s+half\b/g, (_, d) => String(Number(d) + 0.5));
+  t = t.replace(/\b(\d+)\s+and\s+a\s+quarter\b/g, (_, d) => String(Number(d) + 0.25));
+  t = t.replace(/\bhalf\s+(an?\s+)?(hour|hr)\b/g, "0.5 hour");
+  t = t.replace(/\b(an?|one)\s+hour\s+and\s+a\s+half\b/g, "1.5 hours");
+  t = t.replace(/\ba\s+couple(\s+of)?\s+(hours?|hrs?)\b/g, "2 hours");
+  t = t.replace(/\ban?\s+(hour|hr)\b/g, "1 hour");
+  return t;
+}
+
 export function extractHourValues(raw: string) {
-  const text = normalize(raw);
+  const text = numbersFromWords(normalize(raw));
   const values = [...text.matchAll(/(\d+(?:\.\d+)?)\s*(?:hours?|hrs?|h)\b/g)].map((m) => Number(m[1]));
   if (!values.length) {
     const worked = text.match(/\bworked\s+(\d+(?:\.\d+)?)\b/);
     if (worked) values.push(Number(worked[1]));
   }
   return values.filter((n) => n > 0 && n <= 2000);
+}
+
+/** A reply that is just a number: "2", "two", "2.5", "two and a half", "about 3". */
+export function extractBareNumber(raw: string) {
+  const text = numbersFromWords(normalize(raw)).replace(/^(about|around|maybe|roughly|say|like|just|only)\s+/, "").replace(/[.!?]+$/, "").trim();
+  const m = text.match(/^(\d+(?:\.\d+)?)$/);
+  if (!m) return null;
+  const v = Number(m[1]);
+  return v > 0 && v <= 2000 ? v : null;
 }
 
 // ---------- dates and times in the user's own time zone ----------
