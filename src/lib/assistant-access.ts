@@ -20,7 +20,8 @@ export async function assistantAccess(session: Session | null): Promise<{ respon
     ? await prisma.organization.update({ where: { id: org.id }, data: entitlement.updates })
     : org;
   const access = entitlement.access.allowed ? entitlement.access : billingAccess(current);
-  const ownerTesting = isConfiguredOwner(userId) && current.status === "Approved" && access.reason !== "trial-ended" && access.reason !== "grace-expired";
+  // The platform owner can always use the assistant on their own account.
+  const ownerTesting = isConfiguredOwner(userId, (session?.user as any)?.email) && current.status === "Approved";
   if (!access.allowed && !ownerTesting) return { response: NextResponse.json({ error: access.message, billing: true }, { status: 402 }) };
   return { orgId, userId };
 }

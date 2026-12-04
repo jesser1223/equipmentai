@@ -49,7 +49,8 @@ export function extendedTrialEnd(org: {
   const start = new Date(org.trialStart);
   const end = new Date(org.trialEnd);
   const days = (end.getTime() - start.getTime()) / DAY;
-  if (days >= 29) return null;
+  // Only old 14-day trials are upgraded. Trials an admin set to another length are left alone.
+  if (days < 13 || days > 15) return null;
   const next = trialEndFrom(start);
   if (next.getTime() <= end.getTime()) return null;
   return next;

@@ -2,7 +2,7 @@ import NextAuth from "next-auth";
 import Credentials from "next-auth/providers/credentials";
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
-import { isConfiguredOwner } from "@/lib/owner";
+import { isConfiguredOwner, ownerConfigured } from "@/lib/owner";
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   providers: [
@@ -77,11 +77,10 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         }
       }
       // Always recompute owner flag (user is only present on initial sign-in)
-      const ownerId = process.env.OWNER_USER_ID?.trim();
-      if (!ownerId) {
-        console.error("[auth] OWNER_USER_ID is not set. Admin access is disabled.");
+      if (!ownerConfigured()) {
+        console.error("[auth] Neither OWNER_USER_ID nor OWNER_EMAILS is set. Admin access is disabled.");
       }
-      token.isOwner = isConfiguredOwner(token.sub || (user as any)?.id);
+      token.isOwner = isConfiguredOwner(token.sub || (user as any)?.id, (token.email as string) || (user as any)?.email);
       return token;
     },
     async session({ session, token }) {
@@ -93,7 +92,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         (session.user as any).organizationId = token.organizationId;
         (session.user as any).organizationName = token.organizationName;
         (session.user as any).organizationStatus = token.organizationStatus;
-        (session.user as any).isOwner = !!token.isOwner;
+        (session.user as any).isOwner = isConfiguredOwner(token.sub, token.email as string | undefined);
       }
       return session;
     },
