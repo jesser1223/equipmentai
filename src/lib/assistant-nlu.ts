@@ -302,3 +302,60 @@ export function formatMoney(amount: number, currency = "CAD") {
     return `$${(amount || 0).toFixed(2)}`;
   }
 }
+
+// ---------- several machines and attachments in one message ----------
+
+export type ItemKind = "machine" | "attachment";
+export type ItemEntry = { kind: ItemKind; id: string; label: string; hours?: number; remove?: boolean };
+
+/**
+ * Reads every machine and attachment named in a message, with the hours that go with each.
+ * "6 hours on the excavator and 2 hours of the mulcher" → excavator 6, mulcher 2.
+ * Hours that aren't next to a name come back in `loose` for the caller to place.
+ */
+export function readItems(message: string, machines: Candidate[], attachments: Candidate[]) {
+  const text = numbersFromWords(normalize(message));
+  const clauses = text.split(/\s*(?:,|;|&|\+|\b(?:and|plus|also|then|with|w\/)\b)\s*/).filter((c) => c.trim());
+  const entries: ItemEntry[] = [];
+  const loose: number[] = [];
+  let ambiguous: (Mention & { kind: ItemKind })[] | undefined;
+  const removeWords = /\b(without|remove|drop|take off|leave off|delete|minus|no more|get rid of)\b/;
+  const removeAllAttachments = /\bno attachments?\b/.test(text) || (removeWords.test(text) && /\battachments\b/.test(text));
+
+  for (const clause of clauses) {
+    const m = pickMention(findMentions(clause, machines));
+    const a = pickMention(findMentions(clause, attachments));
+    const hours = extractHourValues(clause);
+    if (!hours.length) {
+      const forN = clause.match(/\bfor (\d+(?:\.\d+)?)\b(?!\s*(am|pm|:))/);
+      if (forN && (m.match || a.match)) hours.push(Number(forN[1]));
+    }
+    const remove = removeWords.test(clause) || /^(no|not)\b/.test(clause);
+    const picks: ItemEntry[] = [];
+    if (m.match && a.match) {
+      // One clause naming both: keep both only if they're clearly different words; otherwise the stronger one.
+      if (Math.abs(m.match.score - a.match.score) < 0.05) picks.push({ kind: "machine", ...m.match }, { kind: "attachment", ...a.match });
+      else picks.push(m.match.score > a.match.score ? { kind: "machine", ...m.match } : { kind: "attachment", ...a.match });
+    } else if (m.match) picks.push({ kind: "machine", ...m.match });
+    else if (a.match) picks.push({ kind: "attachment", ...a.match });
+    else if (m.ambiguous || a.ambiguous) {
+      ambiguous = [
+        ...(m.ambiguous || []).map((x) => ({ ...x, kind: "machine" as const })),
+        ...(a.ambiguous || []).map((x) => ({ ...x, kind: "attachment" as const })),
+      ];
+    }
+
+    if (!picks.length) {
+      if (!remove) loose.push(...hours);
+      continue;
+    }
+    picks.forEach((p, i) => {
+      entries.push({ kind: p.kind, id: p.id, label: p.label, hours: remove ? undefined : hours[i] ?? (picks.length === 1 ? undefined : hours[0]), remove: remove || undefined });
+    });
+    if (!remove && hours.length > picks.length) loose.push(...hours.slice(picks.length));
+  }
+
+  const zeroMachine = /\b(0|zero|no)\s+(machine\s+)?(hours?|hrs?)\b/.test(text) || /^(0|zero|none|nothing)[.!]?$/.test(text);
+  const only = /\b(just|only)\b/.test(text);
+  return { entries, loose, ambiguous, removeAllAttachments, zeroMachine, only };
+}

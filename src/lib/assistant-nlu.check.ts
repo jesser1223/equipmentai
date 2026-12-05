@@ -1,5 +1,5 @@
 // Run: npx tsx src/lib/assistant-nlu.check.ts
-import { extractBareNumber, extractClock, extractDay, extractHourValues, findMentions, mentionedName, newCustomerName, pickMention, zonedTime } from "./assistant-nlu";
+import { extractBareNumber, extractClock, extractDay, extractHourValues, readItems, findMentions, mentionedName, newCustomerName, pickMention, zonedTime } from "./assistant-nlu";
 
 let failed = 0;
 function check(name: string, actual: unknown, expected: unknown) {
@@ -83,6 +83,26 @@ check("new customer without phone", newCustomerName("add customer northline pavi
 check("mentioned name", mentionedName("Book Bob Smith tomorrow"), "Bob Smith");
 check("mentioned name after quote", mentionedName("Quote Bob Smith 6 hours on the digger"), "Bob Smith");
 check("no name in date phrase", mentionedName("book for tomorrow"), null);
+
+// Several machines and attachments in one message
+const MACH = [
+  { id: "ex", label: "Excavator", aliases: ["Excavator", "CAT-450", "Caterpillar 320"] },
+  { id: "sk", label: "Skid Steer", aliases: ["Skid Steer", "SS-1", "Bobcat S650"] },
+];
+const ATT = [{ id: "mu", label: "Mulcher", aliases: ["Mulcher"] }, { id: "br", label: "Hydraulic breaker", aliases: ["Hydraulic breaker"] }];
+const items = (s: string) => readItems(s, MACH, ATT).entries.map((e) => `${e.id}:${e.hours ?? "?"}${e.remove ? ":x" : ""}`).join(" ");
+check("two machines", items("quote Bob 6 hours on the excavator and 2 hours on the skid steer"), "ex:6 sk:2");
+check("machines and attachment", items("4 hours excavator, 3 hours bobcat and 1 hour of the breaker"), "ex:4 sk:3 br:1");
+check("attachment only", items("just the mulcher for 3 hours"), "mu:3");
+check("attachment words", items("and two hours of the mulcher attachment"), "mu:2");
+check("machine with attachment, no hours", items("quote Bob 3 hours excavator with the mulcher"), "ex:3 mu:?");
+check("for N", items("excavator for 5 and skid steer for 2"), "ex:5 sk:2");
+check("remove", items("remove the skid steer"), "sk:?:x");
+check("loose hours", readItems("we worked 8 hours", MACH, ATT).loose, [8]);
+check("zero machine hours", readItems("0 machine hours, 3 hours of the mulcher", MACH, ATT).zeroMachine, true);
+check("only flag", readItems("only the mulcher, 2 hours", MACH, ATT).only, true);
+check("no attachments", readItems("no attachments", MACH, ATT).removeAllAttachments, true);
+check("customer name with and", items("book Smith and Sons tomorrow at 8"), "");
 
 if (failed) {
   console.error(`${failed} assistant language checks failed`);

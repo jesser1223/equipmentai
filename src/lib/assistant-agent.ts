@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { detectIntent, normalize } from "@/lib/assistant";
 import {
   Candidate, LocalDay, Mention, extractClock, extractDay, extractEmail, extractBareNumber, extractHourValues, extractPhone,
-  findMentions, formatClock, formatDay, formatMoney, localDayOf, mentionedName, newCustomerName, pickMention, todayIn, zonedTime,
+  findMentions, formatClock, formatDay, formatMoney, localDayOf, mentionedName, newCustomerName, pickMention, readItems, todayIn, zonedTime,
 } from "@/lib/assistant-nlu";
 import { calculateJobCharges } from "@/lib/job-billing";
 import { invoiceTotals } from "@/lib/invoice-calc";
@@ -39,6 +39,8 @@ type Draft = {
   hours?: number;
   attachmentHours?: number;
   noAttachment?: boolean;
+  items?: { kind: "machine" | "attachment"; id: string; hours?: number }[];
+  pendingHours?: number;
   day?: LocalDay;
   time?: string;
   newCustomer?: { name: string; email?: string | null; phone?: string | null };
@@ -103,7 +105,14 @@ export async function handleMessage(env: Env, context: AgentContext, message: st
     if (!ctx.draft) return { result: { reply: "That choice is no longer active. Tell me again what you'd like to do." }, context: ctx };
     const draft = { ...ctx.draft };
     if (choice.field === "machine" && choice.id === "none") draft.noMachine = true;
-    else if (["customer", "equipment", "job", "quote", "attachment", "machine"].includes(choice.field)) {
+    else if (ITEM_INTENTS.has(draft.intent) && (choice.field === "machine" || choice.field === "attachment")) {
+      const items = [...(draft.items || [])];
+      if (!items.some((i) => i.id === choice.id)) items.push({ kind: choice.field === "attachment" ? "attachment" : "machine", id: choice.id });
+      draft.items = items;
+    } else if (choice.field === "hoursFor") {
+      draft.items = (draft.items || []).map((i) => (i.id === choice.id && draft.pendingHours != null ? { ...i, hours: draft.pendingHours } : i));
+      draft.pendingHours = undefined;
+    } else if (["customer", "equipment", "job", "quote", "attachment", "machine"].includes(choice.field)) {
       const key = ({ customer: "customerId", equipment: "equipmentId", machine: "equipmentId", job: "jobId", quote: "quoteId", attachment: "attachmentId" } as const)[choice.field as "customer"];
       draft[key] = choice.id;
     } else if (choice.field === "day") {
@@ -194,32 +203,15 @@ function absorb(env: Env, recs: Records, draft: Draft, message: string, isFollow
     (d as any)._unknownMachine = unknownMachine[1].replace(/\s+(for|on|at|tomorrow|today|next|this)\b.*$/i, "").trim();
   }
 
-  // Attachments: "and 2 hours of the mulcher", "without the mulcher".
-  const attachment = pickMention(findMentions(message, recs.attachmentCands));
-  const dropAttachment = (/\b(without|remove|drop|take off|leave off)\b/.test(text) && (!!attachment.match || /\battachments?\b/.test(text))) || /\bno attachments?\b/.test(text);
-  // "with the mulcher" names an attachment, not an unknown machine.
-  if (attachment.match) delete (d as any)._unknownMachine;
-  if (dropAttachment) {
-    d.attachmentId = undefined;
-    d.attachmentHours = undefined;
-    d.noAttachment = true;
-  } else if (attachment.match) {
-    if (attachment.match.id !== d.attachmentId) d.attachmentHours = undefined;
-    d.attachmentId = attachment.match.id;
-    d.noAttachment = false;
-  }
-  const aboutAttachment = !dropAttachment && (!!attachment.match || /\battachments?\b/.test(text));
-
-  const hours = extractHourValues(message);
-  if (!hours.length && (awaiting === "hours" || awaiting === "attachmentHours")) {
-    const bare = extractBareNumber(message);
-    if (bare != null) hours.push(bare);
-  }
-  if (awaiting === "attachmentHours" && hours.length) d.attachmentHours = hours[0];
-  else if (hours.length === 1 && aboutAttachment && draft.hours) d.attachmentHours = hours[0];
-  else {
+  if (ITEM_INTENTS.has(d.intent)) {
+    absorbItems(recs, d, message, awaiting);
+  } else {
+    const hours = extractHourValues(message);
+    if (!hours.length && awaiting === "hours") {
+      const bare = extractBareNumber(message);
+      if (bare != null) hours.push(bare);
+    }
     if (hours[0] != null) d.hours = hours[0];
-    if (hours[1] != null) d.attachmentHours = hours[1];
   }
 
   const day = extractDay(message, env.tz, env.now);
@@ -242,6 +234,72 @@ function absorb(env: Env, recs: Records, draft: Draft, message: string, isFollow
   (d as any)._message = message;
   d.awaiting = undefined;
   return d;
+}
+
+// Quotes and finished jobs can list several machines and attachments, each with its own hours.
+const ITEM_INTENTS = new Set(["create_quote", "complete_job"]);
+
+function absorbItems(recs: Records, d: Draft, message: string, awaiting: string | undefined) {
+  const r = readItems(message, recs.equipmentCands, recs.attachmentCands);
+  let items = (d.items || []).map((i) => ({ ...i }));
+  if (r.removeAllAttachments) items = items.filter((i) => i.kind !== "attachment");
+  const touched: string[] = [];
+  for (const e of r.entries) {
+    const idx = items.findIndex((i) => i.id === e.id);
+    if (e.remove) {
+      if (idx >= 0) items.splice(idx, 1);
+      continue;
+    }
+    if (idx >= 0) {
+      if (e.hours != null) items[idx].hours = e.hours;
+    } else items.push({ kind: e.kind, id: e.id, hours: e.hours });
+    touched.push(e.id);
+  }
+  if (r.ambiguous && !r.entries.length) (d as any)._ambiguousItems = r.ambiguous;
+  if (r.entries.length) delete (d as any)._unknownMachine;
+
+  const loose = [...r.loose];
+  const focus = awaiting?.startsWith("itemHours:") ? awaiting.slice("itemHours:".length) : null;
+  if (!loose.length && !r.entries.length && (focus || awaiting === "hours" || awaiting === "hoursFor")) {
+    const bare = extractBareNumber(message);
+    if (bare != null) loose.push(bare);
+  }
+  if (d.intent === "complete_job") {
+    if (r.zeroMachine || (r.only && r.entries.length && r.entries.every((e) => e.kind === "attachment"))) d.hours = 0;
+    if (awaiting === "hours" && loose.length) d.hours = loose.shift();
+  }
+  if (focus && loose.length) {
+    const it = items.find((i) => i.id === focus);
+    if (it) it.hours = loose.shift();
+  }
+  // Hours given without a name go to items still missing hours, the ones named in this message first.
+  const order = [...items.filter((i) => touched.includes(i.id)), ...items.filter((i) => !touched.includes(i.id))];
+  for (const it of order) {
+    if (!loose.length) break;
+    if (it.hours == null) it.hours = loose.shift();
+  }
+  if (loose.length) {
+    if (d.intent === "complete_job" && d.hours == null) d.hours = loose.shift();
+    else if (items.length === 1 && d.intent === "create_quote") items[0].hours = loose.shift(); // "make it 6 hours"
+    else if (items.length > 1) d.pendingHours = loose.shift();
+  }
+  d.items = items.length ? items : undefined;
+}
+
+function itemName(recs: Records, it: { kind: string; id: string }) {
+  if (it.kind === "machine") {
+    const e = recs.equipment.find((x) => x.id === it.id);
+    return e ? e.name : "that machine";
+  }
+  return recs.attachments.find((x) => x.id === it.id)?.name || "that attachment";
+}
+
+function itemOptions(recs: Records, list?: { kind: string; id: string; label?: string }[]): Option[] {
+  if (list) return list.map((x) => ({ label: x.label || itemName(recs, x), choice: { field: x.kind === "attachment" ? "attachment" : "machine", id: x.id } }));
+  return [
+    ...recs.equipment.slice(0, 8).map((e) => ({ label: equipmentLabel(e), choice: { field: "machine", id: e.id } })),
+    ...recs.attachments.slice(0, 6).map((a) => ({ label: `${a.name} (attachment)`, choice: { field: "attachment", id: a.id } })),
+  ];
 }
 
 // ---------- deciding the next step ----------
@@ -323,45 +381,62 @@ async function plan(env: Env, recs: Records, ctx: AgentContext, draft: Draft): P
     case "create_quote": {
       const c = needCustomer(recs, draft, scratch);
       if (c) return c.kind === "ask" ? ask("customer", c.reply, c.options) : parkForNewCustomer(ctx, draft, c);
-      const machine = needMachine(recs, draft, scratch, false);
-      if (machine) return ask("machine", machine.reply, machine.options);
-      const eq = recs.equipment.find((x) => x.id === draft.equipmentId)!;
-      if (!eq.hourlyRate) {
-        return { result: { reply: `${eq.name} has no hourly rate saved, so I can't price a quote for it. Add the rate on the Equipment page, then ask again.`, links: [{ label: "Open Equipment", href: "/equipment" }] }, context: { ...ctx, draft: stripScratch(draft) } };
+      if (scratch._ambiguousItems) return ask("machine", "Which one do you mean?", itemOptions(recs, scratch._ambiguousItems));
+      if (draft.pendingHours != null && (draft.items?.length || 0) > 1) {
+        return ask("hoursFor", `Which one is the ${hoursText(draft.pendingHours)} for?`, draft.items!.map((i) => ({ label: itemName(recs, i), choice: { field: "hoursFor", id: i.id } })));
       }
-      if (!draft.hours) return ask("hours", `How many hours of ${eq.name} work should I quote?`);
-      const att = recs.attachments.find((a) => a.id === draft.attachmentId);
-      if (att && att.equipmentId !== eq.id) {
-        const owner = recs.equipment.find((x) => x.id === att.equipmentId);
-        return {
-          result: { reply: `The ${att.name} is set up on ${owner ? equipmentLabel(owner) : "another machine"}, not the ${eq.name}, so I left it off. Say "use the ${owner?.name || "other machine"}" to switch machines, or add the attachment to the ${eq.name} on the Equipment page.` },
-          context: { ...ctx, draft: stripScratch({ ...draft, attachmentId: undefined, attachmentHours: undefined }) },
-        };
+      if (!draft.items?.length) {
+        if (!recs.equipment.length && !recs.attachments.length) {
+          return { result: { reply: "You don't have any machines saved yet. Add one on the Equipment page with its hourly rate, then I can quote it.", links: [{ label: "Open Equipment", href: "/equipment" }] }, context: { ...ctx, draft: stripScratch(draft) } };
+        }
+        if (recs.equipment.length === 1 && !recs.attachments.length && !scratch._unknownMachine) draft.items = [{ kind: "machine", id: recs.equipment[0].id }];
+        else {
+          const intro = scratch._unknownMachine ? `I couldn't find a machine called "${scratch._unknownMachine}". ` : "";
+          return ask("machine", `${intro}What should I quote? Pick a machine or attachment, or tell me something like "6 hours on the excavator and 2 hours of the mulcher".`, itemOptions(recs));
+        }
       }
-      if (att && !att.rate) return { result: { reply: `${att.name} has no rate saved. Add it on the Equipment page or ask for the quote without it.` }, context: { ...ctx, draft: stripScratch({ ...draft, attachmentId: undefined }) } };
-      if (att && !draft.attachmentHours) return ask("attachmentHours", `How many hours of the ${att.name}?`);
+      const lines: (CardLine & Record<string, unknown>)[] = [];
+      const names: string[] = [];
+      for (const it of draft.items!) {
+        if (it.kind === "machine") {
+          const eq = recs.equipment.find((x) => x.id === it.id);
+          if (!eq) return { result: { reply: "One of those machines no longer exists. Tell me again what to quote." }, context: { ...ctx, draft: stripScratch({ ...draft, items: draft.items!.filter((i) => i.id !== it.id) }) } };
+          if (!eq.hourlyRate) {
+            return { result: { reply: `${eq.name} has no hourly rate saved, so I can't price it. Add the rate on the Equipment page, or say "remove the ${eq.name}" to quote without it.`, links: [{ label: "Open Equipment", href: "/equipment" }] }, context: { ...ctx, draft: stripScratch(draft) } };
+          }
+          if (it.hours == null) return ask(`itemHours:${it.id}`, `How many hours of ${eq.name} work should I quote?`);
+          names.push(eq.name);
+          lines.push({
+            description: `${eq.name}${eq.unitNumber ? ` (${eq.unitNumber})` : ""} – ${hoursText(it.hours)}`,
+            quantity: it.hours, unit: "hours", rate: eq.hourlyRate, amount: round2(it.hours * eq.hourlyRate),
+            equipmentId: eq.id, lineType: "equipment", billingMethod: "hourly",
+          });
+        } else {
+          const att = recs.attachments.find((x) => x.id === it.id);
+          if (!att) return { result: { reply: "One of those attachments no longer exists. Tell me again what to quote." }, context: { ...ctx, draft: stripScratch({ ...draft, items: draft.items!.filter((i) => i.id !== it.id) }) } };
+          if (!att.rate) {
+            return { result: { reply: `The ${att.name} has no rate saved. Add it on the Equipment page, or say "remove the ${att.name}" to quote without it.`, links: [{ label: "Open Equipment", href: "/equipment" }] }, context: { ...ctx, draft: stripScratch(draft) } };
+          }
+          if (it.hours == null) return ask(`itemHours:${it.id}`, `How many hours of the ${att.name}?`);
+          names.push(att.name);
+          lines.push({
+            description: `${att.name} – ${hoursText(it.hours)}`, quantity: it.hours, unit: "hours", rate: att.rate,
+            amount: round2(it.hours * att.rate), attachmentId: att.id, lineType: "attachment", billingMethod: att.billingMethod || "hourly", attachmentName: att.name,
+          });
+        }
+      }
       const customer = recs.customers.find((x) => x.id === draft.customerId)!;
-      const lines: (CardLine & Record<string, unknown>)[] = [{
-        description: `${eq.name}${eq.unitNumber ? ` (${eq.unitNumber})` : ""} – ${hoursText(draft.hours!)}`,
-        quantity: draft.hours, unit: "hours", rate: eq.hourlyRate, amount: round2(draft.hours * eq.hourlyRate),
-        equipmentId: eq.id, lineType: "equipment", billingMethod: "hourly",
-      }];
-      if (att && draft.attachmentHours) {
-        lines.push({
-          description: `${att.name} – ${hoursText(draft.attachmentHours)}`, quantity: draft.attachmentHours, unit: "hours", rate: att.rate,
-          amount: round2(draft.attachmentHours * att.rate), attachmentId: att.id, lineType: "attachment", billingMethod: att.billingMethod || "hourly", attachmentName: att.name,
-        });
-      }
+      const jobName = `${names.length > 1 ? `${names.slice(0, -1).join(", ")} & ${names[names.length - 1]}` : names[0]} work`;
       const totals = invoiceTotals(lines.reduce((s, l) => s + l.amount, 0), recs.taxRate);
-      const rows = [{ label: "Customer", value: customer.name }, { label: "Job", value: `${eq.name} work` }];
+      const rows = [{ label: "Customer", value: customer.name }, { label: "Job", value: jobName }];
       if (draft.day) rows.push({ label: "Proposed date", value: formatDay(draft.day) });
       return propose(env, recs, ctx, draft, "create_quote", {
-        customerId: customer.id, jobName: `${eq.name} work`, lines, expectedTotal: totals.total,
+        customerId: customer.id, jobName, lines, expectedTotal: totals.total,
         proposedDate: draft.day ? zonedTime(draft.day, draft.time || null, env.tz).toISOString() : null,
       }, {
         title: "Create draft quote", rows, lines,
         totals: { subtotal: totals.subtotal, taxLabel: taxLabel(recs.taxRate), tax: totals.taxAmount, total: totals.total },
-        note: "Uses your saved rates. Saved as a Draft; nothing is emailed.",
+        note: "Uses your saved rates. Saved as a Draft; nothing is emailed. To change it, say something like \"add 2 hours of the skid steer\" or \"remove the mulcher\".",
       });
     }
 
@@ -398,22 +473,69 @@ async function plan(env: Env, recs: Records, ctx: AgentContext, draft: Draft): P
       if (j) return j.kind === "ask" ? ask("job", j.reply, j.options) : { result: { reply: j.reply, links: j.links }, context: { ...ctx, draft: undefined } };
       const job = await prisma.job.findFirst({ where: { id: draft.jobId, organizationId: env.orgId }, include: { customer: true, equipment: true, invoice: true } });
       if (!job) return { result: { reply: "I couldn't find that job any more." }, context: { ...ctx, draft: undefined } };
-      if (!job.equipment) return { result: { reply: `"${job.title}" has no machine assigned, so I can't price the invoice. Assign a machine on the Schedule page, then ask again.`, links: [{ label: "Open Schedule", href: "/schedule" }] }, context: { ...ctx, draft: undefined } };
-      if (!draft.hours) return ask("hours", `How many machine hours did you work on "${job.title}"?`);
-      const rate = job.quotedEquipmentRate ?? (job.equipment.hourlyRate || 0);
-      const charges = jobCharges(job, rate, draft.hours, recs.taxRate);
-      if (charges.missing.length || !charges.lines.length) {
-        return { result: { reply: `${job.equipment.name} has no hourly rate saved, so I can't price this. Add the rate on the Equipment page first.`, links: [{ label: "Open Equipment", href: "/equipment" }] }, context: { ...ctx, draft: undefined } };
+      if (scratch._ambiguousItems) return ask("machine", "Which one do you mean?", itemOptions(recs, scratch._ambiguousItems));
+      if (draft.pendingHours != null && (draft.items?.length || 0) > 1) {
+        return ask("hoursFor", `Which one is the ${hoursText(draft.pendingHours)} for?`, draft.items!.map((i) => ({ label: itemName(recs, i), choice: { field: "hoursFor", id: i.id } })));
       }
-      const meter = job.equipment.hourMeter ?? 0;
-      return propose(env, recs, ctx, draft, "complete_job", { jobId: job.id, hours: draft.hours, rate, expectedTotal: charges.total }, {
+      const items = draft.items || [];
+      const mainItem = job.equipment ? items.find((i) => i.id === job.equipment!.id) : undefined;
+      const attItems = items.filter((i) => i.kind === "attachment");
+      const extraItems = items.filter((i) => i.kind === "machine" && i.id !== job.equipmentId);
+      let machineHours = mainItem?.hours ?? draft.hours;
+
+      if (job.equipment) {
+        if (machineHours == null) {
+          if (attItems.length || extraItems.length) {
+            const what = attItems.length ? `the ${itemName(recs, attItems[0])}` : `the ${itemName(recs, extraItems[0])}`;
+            return ask("hours", `And how many hours on the ${job.equipment.name} itself? Say 0 if you only used ${what}.`, [{ label: `0 – only ${what}`, message: "0 machine hours" }]);
+          }
+          const own = recs.attachments.filter((a) => a.equipmentId === job.equipmentId);
+          return ask("hours", `How many hours did you run the ${job.equipment.name} on "${job.title}"?${own.length ? ` If you only used an attachment, say something like "3 hours of the ${own[0].name}".` : ""}`);
+        }
+      } else {
+        if (!items.length) {
+          return ask("machine", `"${job.title}" has no machine assigned. What did you use, and for how long? For example "6 hours on the excavator" or "3 hours of the mulcher".`, itemOptions(recs));
+        }
+        machineHours = 0;
+      }
+      for (const it of [...attItems, ...extraItems]) {
+        if (it.hours == null) return ask(`itemHours:${it.id}`, `How many hours of the ${itemName(recs, it)}?`);
+      }
+
+      const rate = job.quotedEquipmentRate ?? (job.equipment?.hourlyRate || 0);
+      if (machineHours > 0 && !rate) {
+        return { result: { reply: `${job.equipment!.name} has no hourly rate saved, so I can't price this. Add the rate on the Equipment page first.`, links: [{ label: "Open Equipment", href: "/equipment" }] }, context: { ...ctx, draft: undefined } };
+      }
+      // Attachments you report replace the ones planned on the quote; otherwise the planned ones are kept.
+      const planned = Array.isArray(job.attachmentUsage) ? (job.attachmentUsage as any[]) : [];
+      const attachments: JobAttachment[] = attItems.length
+        ? attItems.map((it) => {
+            const a = recs.attachments.find((x) => x.id === it.id)!;
+            return { id: a.id, name: a.name, rate: a.rate || 0, hours: it.hours!, equipmentId: a.equipmentId };
+          })
+        : planned.map((a) => ({ id: a.id, name: a.name, rate: Number(a.rate) || 0, hours: Number(a.hours ?? a.quantity) || 0, fromQuote: true, equipmentId: recs.attachments.find((x) => x.id === a.id)?.equipmentId }));
+      const missingAtt = attachments.find((a) => a.hours > 0 && !a.rate);
+      if (missingAtt) return { result: { reply: `The ${missingAtt.name} has no rate saved, so I can't price it. Add the rate on the Equipment page first.`, links: [{ label: "Open Equipment", href: "/equipment" }] }, context: { ...ctx, draft: undefined } };
+      const extras: JobExtraMachine[] = extraItems.map((it) => {
+        const e = recs.equipment.find((x) => x.id === it.id)!;
+        return { id: e.id, name: e.name, unit: e.unitNumber, rate: e.hourlyRate || 0, hours: it.hours! };
+      });
+      const missingExtra = extras.find((e) => !e.rate);
+      if (missingExtra) return { result: { reply: `${missingExtra.name} has no hourly rate saved, so I can't price it. Add the rate on the Equipment page first.`, links: [{ label: "Open Equipment", href: "/equipment" }] }, context: { ...ctx, draft: undefined } };
+
+      const charges = jobCharges(job, rate, machineHours, recs.taxRate, attachments, extras);
+      if (!charges.lines.length) return ask("hours", `There's nothing to bill yet. How many hours did you work? For example "6 hours" or "3 hours of the mulcher".`);
+
+      const rows = [{ label: "Job", value: job.title }, { label: "Customer", value: job.customer.name }];
+      if (job.equipment) rows.push({ label: "Machine hours", value: machineHours > 0 ? `${fmtNum(machineHours)} h on ${job.equipment.name}` : `None on ${job.equipment.name} (attachment only)` });
+      const attUsed = attachments.filter((a) => a.hours > 0);
+      if (attUsed.length) rows.push({ label: attUsed.length > 1 ? "Attachments" : "Attachment", value: attUsed.map((a) => `${a.name} ${fmtNum(a.hours)} h`).join(", ") });
+      if (extras.length) rows.push({ label: extras.length > 1 ? "Other machines" : "Other machine", value: extras.map((e) => `${e.name} ${fmtNum(e.hours)} h`).join(", ") });
+      for (const m of meterChanges(job, machineHours, attachments, extras, recs)) rows.push({ label: `${m.name} hour meter`, value: `${fmtNum(m.from)} → ${fmtNum(m.to)} h` });
+
+      return propose(env, recs, ctx, draft, "complete_job", { jobId: job.id, hours: machineHours, rate, attachments, extras, expectedTotal: charges.total }, {
         title: "Finish job and draft invoice",
-        rows: [
-          { label: "Job", value: job.title },
-          { label: "Customer", value: job.customer.name },
-          { label: "Machine hours", value: `${draft.hours} h on ${job.equipment.name}` },
-          { label: "Hour meter", value: `${fmtNum(meter)} → ${fmtNum(meter + draft.hours)} h` },
-        ],
+        rows,
         lines: charges.lines,
         totals: { subtotal: charges.subtotal, taxLabel: taxLabel(charges.taxRate), tax: charges.taxAmount, total: charges.total },
         note: job.invoice ? "This job already has an invoice, so only the job will be completed." : "Marks the job Completed and creates a Draft invoice. Nothing is sent to the customer.",
@@ -660,13 +782,38 @@ async function execute(env: Env, tool: string, p: any): Promise<{ ok: true; repl
       const job = await prisma.job.findFirst({ where: { id: p.jobId, organizationId: orgId }, include: { customer: true, equipment: true, invoice: true } });
       if (!job) return { ok: false, reply: "That job no longer exists." };
       if (job.status === "Completed") return { ok: false, reply: "That job is already completed." };
-      if (!job.equipment) return { ok: false, reply: "That job no longer has a machine assigned, so I couldn't price it." };
-      const rate = job.quotedEquipmentRate ?? (job.equipment.hourlyRate || 0);
-      const charges = jobCharges(job, rate, Number(p.hours), org?.taxRate || 0);
+      const hours = Number(p.hours) || 0;
+      if (hours > 0 && !job.equipment) return { ok: false, reply: "That job no longer has a machine assigned, so I couldn't price it." };
+      const attachments: JobAttachment[] = Array.isArray(p.attachments) ? p.attachments : [];
+      const extras: JobExtraMachine[] = Array.isArray(p.extras) ? p.extras : [];
+      // Re-check rates against saved records (quoted attachment rates are kept as quoted).
+      for (const a of attachments) {
+        if (a.fromQuote) continue;
+        const saved = await prisma.attachment.findFirst({ where: { id: a.id, organizationId: orgId } });
+        if (!saved || saved.rate !== a.rate) return { ok: false, reply: "An attachment's rate changed since I prepared this, so nothing was saved. Ask again for an updated preview." };
+      }
+      const extraSaved = [];
+      for (const e of extras) {
+        const saved = await prisma.equipment.findFirst({ where: { id: e.id, organizationId: orgId } });
+        if (!saved || saved.hourlyRate !== e.rate) return { ok: false, reply: "A machine's rate changed since I prepared this, so nothing was saved. Ask again for an updated preview." };
+        extraSaved.push(saved);
+      }
+      const rate = job.quotedEquipmentRate ?? (job.equipment?.hourlyRate || 0);
+      const charges = jobCharges(job, rate, hours, org?.taxRate || 0, attachments, extras);
       if (rate !== p.rate || charges.total !== p.expectedTotal) return { ok: false, reply: "The rates changed since I prepared this, so nothing was saved. Ask again for an updated preview." };
+      const recs = await loadRecords(orgId);
+      const meters = meterChanges(job, hours, attachments, extras, recs);
       const result = await prisma.$transaction(async (tx) => {
-        await tx.job.update({ where: { id: job.id }, data: { status: "Completed", completedAt: new Date(), actualHours: Number(p.hours) } });
-        await tx.equipment.update({ where: { id: job.equipment!.id }, data: { hourMeter: (job.equipment!.hourMeter || 0) + Number(p.hours) } });
+        await tx.job.update({
+          where: { id: job.id },
+          data: {
+            status: "Completed", completedAt: new Date(), actualHours: hours,
+            actualAttachmentHours: attachments.reduce((s, a) => s + (a.hours || 0), 0) || null,
+            attachmentUsage: attachments.map((a) => ({ id: a.id, name: a.name, rate: a.rate, hours: a.hours, quantity: a.hours, unit: "hours", amount: round2(a.rate * a.hours) })),
+            completionNotes: extras.length ? `Also used: ${extras.map((e) => `${e.name} ${e.hours} h`).join(", ")}.` : job.completionNotes,
+          },
+        });
+        for (const m of meters) await tx.equipment.update({ where: { id: m.id }, data: { hourMeter: m.to } });
         if (job.invoice) return null;
         return tx.invoice.create({
           data: {
@@ -679,6 +826,7 @@ async function execute(env: Env, tool: string, p: any): Promise<{ ok: true; repl
       if (!result) return { ok: true, reply: `"${job.title}" is marked completed. It already had an invoice, so I didn't make another.`, links: [{ label: "Open Invoices", href: "/invoices" }], data: { jobId: job.id } };
       return { ok: true, reply: `"${job.title}" is completed and draft invoice ${result.number} (${formatMoney(result.total, currency)}) is ready to review. It hasn't been sent.`, links: [{ label: `Open invoice ${result.number}`, href: "/invoices" }], data: { jobId: job.id, invoiceId: result.id, invoiceNumber: result.number } };
     }
+
     case "create_invoice": {
       const job = await prisma.job.findFirst({ where: { id: p.jobId, organizationId: orgId }, include: { customer: true, equipment: true, invoice: true } });
       if (!job) return { ok: false, reply: "That job no longer exists." };
@@ -699,14 +847,41 @@ async function execute(env: Env, tool: string, p: any): Promise<{ ok: true; repl
   return { ok: false, reply: "I can't do that kind of change." };
 }
 
-function jobCharges(job: { equipment: { name: string; unitNumber: string } | null; attachmentUsage: unknown; fuelCost: number | null }, rate: number, hours: number, taxRate: number) {
-  const attachments = Array.isArray(job.attachmentUsage)
-    ? (job.attachmentUsage as any[]).map((a) => ({ id: a.id, name: a.name, rate: Number(a.rate) || 0, hours: Number(a.hours ?? a.quantity) || 0 }))
-    : [];
+type JobAttachment = { id: string; name: string; rate: number; hours: number; fromQuote?: boolean; equipmentId?: string | null };
+type JobExtraMachine = { id: string; name: string; unit?: string | null; rate: number; hours: number };
+
+function jobCharges(
+  job: { equipment: { name: string; unitNumber: string } | null; attachmentUsage: unknown; fuelCost: number | null },
+  rate: number, hours: number, taxRate: number, attachmentsOverride?: JobAttachment[], extras: JobExtraMachine[] = [],
+) {
+  const attachments = attachmentsOverride
+    ? attachmentsOverride.map((a) => ({ id: a.id, name: a.name, rate: a.rate, hours: a.hours }))
+    : Array.isArray(job.attachmentUsage)
+      ? (job.attachmentUsage as any[]).map((a) => ({ id: a.id, name: a.name, rate: Number(a.rate) || 0, hours: Number(a.hours ?? a.quantity) || 0 }))
+      : [];
   return calculateJobCharges({
     equipmentName: job.equipment?.name, equipmentUnit: job.equipment?.unitNumber, equipmentRate: rate,
-    actualHours: hours, attachments, fuelCost: job.fuelCost, taxRate,
+    actualHours: hours, attachments, extraMachines: extras.map((e) => ({ name: e.name, unit: e.unit, rate: e.rate, hours: e.hours })),
+    fuelCost: job.fuelCost, taxRate,
   });
+}
+
+/** Hour meter changes: the job's machine counts its own hours plus attachments run on it; other machines count their own. */
+function meterChanges(
+  job: { equipment: { id: string; name: string; hourMeter: number | null } | null },
+  hours: number, attachments: JobAttachment[], extras: JobExtraMachine[], recs: Records,
+) {
+  const out: { id: string; name: string; from: number; to: number }[] = [];
+  if (job.equipment) {
+    const onMain = attachments.filter((a) => (a.equipmentId ?? recs.attachments.find((x) => x.id === a.id)?.equipmentId) === job.equipment!.id).reduce((s, a) => s + (a.hours || 0), 0);
+    const add = hours + onMain;
+    if (add > 0) out.push({ id: job.equipment.id, name: job.equipment.name, from: job.equipment.hourMeter ?? 0, to: (job.equipment.hourMeter ?? 0) + add });
+  }
+  for (const e of extras) {
+    const m = recs.equipment.find((x) => x.id === e.id);
+    if (m && e.hours > 0) out.push({ id: m.id, name: m.name, from: m.hourMeter ?? 0, to: (m.hourMeter ?? 0) + e.hours });
+  }
+  return out;
 }
 
 function linksFor(tool: string, result: any): LinkOut[] {

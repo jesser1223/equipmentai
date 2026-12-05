@@ -19,6 +19,8 @@ export type JobBillingInput = {
   equipmentRate?: number;
   actualHours?: number | null;
   attachments?: AttachmentInput[];
+  /** Other machines used on the same job, billed at their own hourly rates. */
+  extraMachines?: { name: string; unit?: string | null; rate: number; hours: number }[];
   fuelCost?: number | null;
   taxRate?: number;
 };
@@ -42,6 +44,22 @@ export function calculateJobCharges(input: JobBillingInput) {
         amount,
       });
     }
+  }
+
+  for (const m of input.extraMachines || []) {
+    const h = m.hours || 0;
+    if (h <= 0) continue;
+    if (m.rate <= 0) {
+      missing.push(`${m.name} rate`);
+      continue;
+    }
+    lines.push({
+      description: `${m.name}${m.unit ? ` (${m.unit})` : ""} – machine hours`,
+      quantity: h,
+      unit: "hours",
+      rate: m.rate,
+      amount: Math.round(h * m.rate * 100) / 100,
+    });
   }
 
   for (const att of input.attachments || []) {
