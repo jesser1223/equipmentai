@@ -3,6 +3,7 @@ import { auth } from "@/auth";
 import { blockedOrganizationResponse } from "@/lib/access-guard";
 import { prisma } from "@/lib/prisma";
 import { validateHourMeterUpdate } from "@/lib/maintenance";
+import { meterAdditions } from "@/lib/job-machines";
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
@@ -14,7 +15,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   const { id } = await params;
   const job = await prisma.job.findFirst({
     where: { id, organizationId: orgId },
-    include: { equipment: true, invoice: true },
+    include: { equipment: true, invoice: true, machines: { include: { equipment: true } } },
   });
   if (!job) return NextResponse.json({ error: "Job not found" }, { status: 404 });
   if (job.status === "Completed") {
@@ -22,31 +23,49 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
 
   const body = await req.json();
-  const actualHours = body.actualHours != null ? Number(body.actualHours) : null;
-  const actualAttachmentHours = body.actualAttachmentHours != null ? Number(body.actualAttachmentHours) : null;
-  const drivingHours = body.drivingHours != null ? Number(body.drivingHours) : null;
-  const fuelLiters = body.fuelLiters != null ? Number(body.fuelLiters) : null;
-  const fuelCost = body.fuelCost != null ? Number(body.fuelCost) : null;
+  const num = (v: unknown) => (v === null || v === undefined || v === "" ? null : Number(v));
+  const actualHours = num(body.actualHours);
+  const actualAttachmentHours = num(body.actualAttachmentHours);
+  const drivingHours = num(body.drivingHours);
+  const fuelLiters = num(body.fuelLiters);
+  const fuelCost = num(body.fuelCost);
 
-  if (actualHours != null && (isNaN(actualHours) || actualHours < 0)) {
-    return NextResponse.json({ error: "Actual hours must be a non-negative number." }, { status: 400 });
-  }
-  if (fuelCost != null && (isNaN(fuelCost) || fuelCost < 0)) {
-    return NextResponse.json({ error: "Fuel cost must be a non-negative number." }, { status: 400 });
+  for (const [label, v] of [["Actual hours", actualHours], ["Attachment hours", actualAttachmentHours], ["Driving hours", drivingHours], ["Fuel litres", fuelLiters], ["Fuel cost", fuelCost]] as const) {
+    if (v != null && (isNaN(v) || v < 0)) return NextResponse.json({ error: `${label} must be a non-negative number.` }, { status: 400 });
   }
 
-  // Machine hour meter includes equipment hours plus any attachment hours used on it
-  const attachmentHours = Array.isArray(body.attachments)
-    ? body.attachments.reduce((sum: number, a: any) => sum + (Number(a.hours) || 0), 0)
-    : 0;
-  const machineHours = (actualHours || 0) + attachmentHours;
+  // Hours for each extra machine on the job: [{ equipmentId, hours }].
+  const extraHours: Record<string, number> = {};
+  if (Array.isArray(body.machines)) {
+    for (const m of body.machines) {
+      const h = Number(m?.hours);
+      if (!job.machines.some((x) => x.equipmentId === m?.equipmentId)) continue;
+      if (isNaN(h) || h < 0) return NextResponse.json({ error: "Machine hours must be a non-negative number." }, { status: 400 });
+      extraHours[m.equipmentId] = h;
+    }
+  }
 
-  let newHourMeter: number | null = null;
-  if (job.equipment && machineHours > 0) {
-    const current = job.equipment.hourMeter ?? 0;
-    newHourMeter = current + machineHours;
-    const check = validateHourMeterUpdate(job.equipment.hourMeter, newHourMeter);
+  const attachments: { id: string; name: string; rate: number; hours: number }[] = Array.isArray(body.attachments)
+    ? body.attachments.map((a: any) => ({ id: String(a.id), name: String(a.name || "Attachment"), rate: Number(a.rate) || 0, hours: Number(a.hours) || 0 }))
+    : [];
+  if (attachments.some((a) => a.hours < 0)) return NextResponse.json({ error: "Attachment hours must be a non-negative number." }, { status: 400 });
+
+  // Hour meters: each machine gets its own hours plus attachment hours used on it.
+  const owners = Object.fromEntries(
+    (await prisma.attachment.findMany({ where: { id: { in: attachments.map((a) => a.id) }, organizationId: orgId }, select: { id: true, equipmentId: true } })).map((a) => [a.id, a.equipmentId]),
+  );
+  const machineHours = [
+    ...(job.equipmentId ? [{ equipmentId: job.equipmentId, hours: actualHours || 0 }] : []),
+    ...job.machines.filter((m) => m.equipmentId !== job.equipmentId).map((m) => ({ equipmentId: m.equipmentId, hours: extraHours[m.equipmentId] || 0 })),
+  ];
+  const additions = meterAdditions(machineHours, attachments, owners);
+  const meters = await prisma.equipment.findMany({ where: { id: { in: Object.keys(additions) }, organizationId: orgId }, select: { id: true, hourMeter: true } });
+  const updates: { id: string; hourMeter: number }[] = [];
+  for (const m of meters) {
+    const next = (m.hourMeter ?? 0) + additions[m.id];
+    const check = validateHourMeterUpdate(m.hourMeter, next);
     if (!check.ok) return NextResponse.json({ error: check.error }, { status: 400 });
+    updates.push({ id: m.id, hourMeter: next });
   }
 
   const completedAt = body.completedAt ? new Date(body.completedAt) : new Date();
@@ -59,23 +78,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         completedAt,
         endDate: body.endDate ? new Date(body.endDate) : job.endDate,
         actualHours,
-        actualAttachmentHours,
+        actualAttachmentHours: actualAttachmentHours ?? (attachments.reduce((s, a) => s + a.hours, 0) || null),
         drivingHours,
         fuelLiters,
         fuelCost,
         completionNotes: body.completionNotes || null,
-        attachmentUsage: Array.isArray(body.attachments) ? body.attachments : null,
+        attachmentUsage: attachments.length ? attachments : body.attachments === undefined ? (job.attachmentUsage ?? undefined) : [],
       },
-      include: { customer: true, equipment: true, invoice: true },
+      include: { customer: true, equipment: true, invoice: true, machines: { include: { equipment: true } } },
     });
-
-    if (job.equipment && newHourMeter != null) {
-      await tx.equipment.update({
-        where: { id: job.equipment.id },
-        data: { hourMeter: newHourMeter },
-      });
+    for (const [equipmentId, hours] of Object.entries(extraHours)) {
+      await tx.jobMachine.update({ where: { jobId_equipmentId: { jobId: id, equipmentId } }, data: { hours } });
     }
-
+    for (const u of updates) await tx.equipment.update({ where: { id: u.id }, data: { hourMeter: u.hourMeter } });
     return j;
   });
 

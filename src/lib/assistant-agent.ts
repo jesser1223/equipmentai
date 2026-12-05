@@ -11,6 +11,7 @@ import { calculateJobCharges } from "@/lib/job-billing";
 import { invoiceTotals } from "@/lib/invoice-calc";
 import { computeServiceStatus } from "@/lib/maintenance";
 import { allocateInvoiceNumber, allocateQuoteNumber } from "@/lib/numbering";
+import { extraMachineCharges, machinesOf, meterAdditions, rateFor } from "@/lib/job-machines";
 
 // ---------- types shared with the chat screen ----------
 
@@ -32,6 +33,8 @@ type Draft = {
   intent: string;
   customerId?: string;
   equipmentId?: string;
+  /** Extra machines on a job being booked, beyond the main one in equipmentId. */
+  extraMachineIds?: string[];
   noMachine?: boolean;
   attachmentId?: string;
   jobId?: string;
@@ -203,6 +206,7 @@ function absorb(env: Env, recs: Records, draft: Draft, message: string, isFollow
     (d as any)._unknownMachine = unknownMachine[1].replace(/\s+(for|on|at|tomorrow|today|next|this)\b.*$/i, "").trim();
   }
 
+  if (d.intent === "create_job") absorbJobMachines(recs, d, message, draft);
   if (ITEM_INTENTS.has(d.intent)) {
     absorbItems(recs, d, message, awaiting);
   } else {
@@ -286,6 +290,23 @@ function absorbItems(recs: Records, d: Draft, message: string, awaiting: string 
   d.items = items.length ? items : undefined;
 }
 
+/** "with the excavator and the skid steer": every machine named for a booking. The first is the main machine. */
+function absorbJobMachines(recs: Records, d: Draft, message: string, before: Draft) {
+  const r = readItems(message, recs.equipmentCands, []);
+  const named = r.entries.filter((e) => e.kind === "machine");
+  if (!named.length) return;
+  let ids = [before.equipmentId, ...(before.extraMachineIds || [])].filter(Boolean) as string[];
+  for (const e of named) {
+    if (e.remove) ids = ids.filter((id) => id !== e.id);
+    else if (!ids.includes(e.id)) ids.push(e.id);
+  }
+  // A fresh "with the X" on the first message names the machines outright.
+  if (!named.some((e) => e.remove) && !before.equipmentId) ids = named.map((e) => e.id).filter((id, i, a) => a.indexOf(id) === i);
+  d.equipmentId = ids[0];
+  d.extraMachineIds = ids.slice(1);
+  if (ids.length) { d.noMachine = false; delete (d as any)._ambiguousEquipment; delete (d as any)._unknownMachine; }
+}
+
 function itemName(recs: Records, it: { kind: string; id: string }) {
   if (it.kind === "machine") {
     const e = recs.equipment.find((x) => x.id === it.id);
@@ -334,28 +355,43 @@ async function plan(env: Env, recs: Records, ctx: AgentContext, draft: Draft): P
       if (machine) return ask("machine", machine.reply, machine.options);
       if (!draft.day) return ask("day", "What day is the job?", dayOptions());
       const customer = recs.customers.find((x) => x.id === draft.customerId)!;
-      const eq = recs.equipment.find((x) => x.id === draft.equipmentId);
+      const machines = [draft.equipmentId, ...(draft.extraMachineIds || [])]
+        .map((id) => recs.equipment.find((x) => x.id === id))
+        .filter(Boolean) as Records["equipment"];
       const start = zonedTime(draft.day, draft.time || null, env.tz);
+      const label = (eq: Records["equipment"][number]) => `${equipmentLabel(eq)}${eq.hourlyRate ? ` · ${formatMoney(eq.hourlyRate, recs.currency)}/h` : " · no hourly rate saved"}`;
       const rows = [
         { label: "Customer", value: customer.name },
-        { label: "Machine", value: eq ? `${equipmentLabel(eq)}${eq.hourlyRate ? ` · ${formatMoney(eq.hourlyRate, recs.currency)}/h` : " · no hourly rate saved"}` : "Not assigned yet" },
+        ...(machines.length
+          ? machines.map((eq, i) => ({ label: machines.length > 1 ? (i === 0 ? "Main machine" : `Machine ${i + 1}`) : "Machine", value: label(eq) }))
+          : [{ label: "Machine", value: "Not assigned yet" }]),
         { label: "Date", value: formatDay(draft.day) },
         { label: "Start time", value: draft.time ? formatClock(draft.time) : "Not set" },
       ];
       let note = "Status will be Scheduled. Nothing is sent to the customer.";
-      if (eq) {
+      if (machines.length) {
+        const ids = machines.map((m) => m.id);
         const clash = await prisma.job.findFirst({
-          where: { organizationId: env.orgId, equipmentId: eq.id, status: OPEN_JOB, startDate: { gte: zonedTime(draft.day, "00:00", env.tz), lt: zonedTime(draft.day, "23:59", env.tz) } },
-          include: { customer: { select: { name: true } } },
+          where: {
+            organizationId: env.orgId, status: OPEN_JOB,
+            startDate: { gte: zonedTime(draft.day, "00:00", env.tz), lt: zonedTime(draft.day, "23:59", env.tz) },
+            OR: [{ equipmentId: { in: ids } }, { machines: { some: { equipmentId: { in: ids } } } }],
+          },
+          include: { customer: { select: { name: true } }, machines: { select: { equipmentId: true } } },
         });
-        if (clash) note = `Heads up: ${eq.name} is already booked that day for "${clash.title}" (${clash.customer.name}).`;
-        if (!eq.hourlyRate) note = `${eq.name} has no hourly rate saved, so this job can't be invoiced until you add one on the Equipment page.`;
+        if (clash) {
+          const busy = machines.filter((m) => m.id === clash.equipmentId || clash.machines.some((x) => x.equipmentId === m.id)).map((m) => m.name);
+          note = `Heads up: ${busy.join(" and ")} ${busy.length > 1 ? "are" : "is"} already booked that day for "${clash.title}" (${clash.customer.name}).`;
+        }
+        const unpriced = machines.filter((m) => !m.hourlyRate).map((m) => m.name);
+        if (unpriced.length) note = `${unpriced.join(" and ")} ${unpriced.length > 1 ? "have" : "has"} no hourly rate saved, so this job can't be invoiced until you add one on the Equipment page.`;
       }
+      const names = machines.map((m) => m.name);
       return propose(env, recs, ctx, draft, "create_job", {
-        customerId: customer.id, equipmentId: eq?.id || null, startDate: start.toISOString(), timeSet: !!draft.time,
-        title: `${customer.name}${eq ? ` – ${eq.name}` : ""}`,
-        rate: eq?.hourlyRate || null,
-      }, { title: "Schedule job", rows, note });
+        customerId: customer.id, equipmentIds: machines.map((m) => m.id), startDate: start.toISOString(), timeSet: !!draft.time,
+        title: `${customer.name}${names.length ? ` – ${names.join(" & ")}` : ""}`,
+        rates: machines.map((m) => m.hourlyRate || null),
+      }, { title: "Schedule job", rows, note: machines.length > 1 && note.startsWith("Status") ? `${note} To change the machines, say "add the skid steer" or "remove the excavator".` : note });
     }
 
     case "reschedule_job": {
@@ -456,14 +492,19 @@ async function plan(env: Env, recs: Records, ctx: AgentContext, draft: Draft): P
       if (!quote) return { result: { reply: "That quote isn't available to convert (it may already be a job, or not accepted yet)." }, context: { ...ctx, draft: undefined } };
       const start = draft.day ? zonedTime(draft.day, draft.time || null, env.tz) : quote.proposedDate;
       if (!start) return ask("day", `When should the ${quote.jobName} job start?`, dayOptions());
-      const eqLine = quote.lines.find((l) => l.lineType === "equipment");
+      const eqLines = quote.lines.filter((l, i, all) => l.lineType === "equipment" && l.equipmentId && all.findIndex((x) => x.equipmentId === l.equipmentId) === i);
       return propose(env, recs, ctx, draft, "convert_quote", { quoteId: quote.id, startDate: start.toISOString() }, {
         title: "Turn quote into job",
         rows: [
           { label: "Quote", value: `${quote.number} · ${formatMoney(quote.total, recs.currency)}` },
           { label: "Customer", value: quote.customer.name },
           { label: "Start", value: describeInstant(start, env.tz) },
-          { label: "Rate kept", value: eqLine ? `${formatMoney(eqLine.rate, recs.currency)}/h (from the quote)` : "No machine line on the quote" },
+          {
+            label: eqLines.length > 1 ? "Machines (quoted rates kept)" : "Rate kept",
+            value: eqLines.length
+              ? eqLines.map((l) => `${recs.equipment.find((e) => e.id === l.equipmentId)?.name || "Machine"} ${formatMoney(l.rate, recs.currency)}/h`).join(", ")
+              : "No machine line on the quote",
+          },
         ],
       });
     }
@@ -471,11 +512,16 @@ async function plan(env: Env, recs: Records, ctx: AgentContext, draft: Draft): P
     case "complete_job": {
       const j = await needJob(env, recs, draft, scratch, "open");
       if (j) return j.kind === "ask" ? ask("job", j.reply, j.options) : { result: { reply: j.reply, links: j.links }, context: { ...ctx, draft: undefined } };
-      const job = await prisma.job.findFirst({ where: { id: draft.jobId, organizationId: env.orgId }, include: { customer: true, equipment: true, invoice: true } });
+      const job = await prisma.job.findFirst({ where: { id: draft.jobId, organizationId: env.orgId }, include: { customer: true, equipment: true, invoice: true, machines: { include: { equipment: true }, orderBy: { createdAt: "asc" } } } });
       if (!job) return { result: { reply: "I couldn't find that job any more." }, context: { ...ctx, draft: undefined } };
       if (scratch._ambiguousItems) return ask("machine", "Which one do you mean?", itemOptions(recs, scratch._ambiguousItems));
+      // Machines booked on the job beyond the main one each need their hours too.
+      const booked = machinesOf(job).filter((m) => !m.primary);
       if (draft.pendingHours != null && (draft.items?.length || 0) > 1) {
         return ask("hoursFor", `Which one is the ${hoursText(draft.pendingHours)} for?`, draft.items!.map((i) => ({ label: itemName(recs, i), choice: { field: "hoursFor", id: i.id } })));
+      }
+      for (const m of booked) {
+        if (!(draft.items || []).some((i) => i.id === m.equipmentId)) draft.items = [...(draft.items || []), { kind: "machine", id: m.equipmentId }];
       }
       const items = draft.items || [];
       const mainItem = job.equipment ? items.find((i) => i.id === job.equipment!.id) : undefined;
@@ -498,8 +544,12 @@ async function plan(env: Env, recs: Records, ctx: AgentContext, draft: Draft): P
         }
         machineHours = 0;
       }
-      for (const it of [...attItems, ...extraItems]) {
-        if (it.hours == null) return ask(`itemHours:${it.id}`, `How many hours of the ${itemName(recs, it)}?`);
+      for (const it of [...extraItems, ...attItems]) {
+        if (it.hours != null) continue;
+        const isBooked = booked.some((m) => m.equipmentId === it.id);
+        return ask(`itemHours:${it.id}`, isBooked
+          ? `The ${itemName(recs, it)} was also booked on this job. How many hours did it run? Say 0 if it wasn't used.`
+          : `How many hours of the ${itemName(recs, it)}?`);
       }
 
       const rate = job.quotedEquipmentRate ?? (job.equipment?.hourlyRate || 0);
@@ -516,11 +566,13 @@ async function plan(env: Env, recs: Records, ctx: AgentContext, draft: Draft): P
         : planned.map((a) => ({ id: a.id, name: a.name, rate: Number(a.rate) || 0, hours: Number(a.hours ?? a.quantity) || 0, fromQuote: true, equipmentId: recs.attachments.find((x) => x.id === a.id)?.equipmentId }));
       const missingAtt = attachments.find((a) => a.hours > 0 && !a.rate);
       if (missingAtt) return { result: { reply: `The ${missingAtt.name} has no rate saved, so I can't price it. Add the rate on the Equipment page first.`, links: [{ label: "Open Equipment", href: "/equipment" }] }, context: { ...ctx, draft: undefined } };
+      // Booked machines keep the rate agreed at booking; others use their saved rate.
       const extras: JobExtraMachine[] = extraItems.map((it) => {
         const e = recs.equipment.find((x) => x.id === it.id)!;
-        return { id: e.id, name: e.name, unit: e.unitNumber, rate: e.hourlyRate || 0, hours: it.hours! };
+        const b = booked.find((m) => m.equipmentId === it.id);
+        return { id: e.id, name: e.name, unit: e.unitNumber, rate: b ? b.rate || 0 : e.hourlyRate || 0, hours: it.hours!, booked: !!b };
       });
-      const missingExtra = extras.find((e) => !e.rate);
+      const missingExtra = extras.find((e) => e.hours > 0 && !e.rate);
       if (missingExtra) return { result: { reply: `${missingExtra.name} has no hourly rate saved, so I can't price it. Add the rate on the Equipment page first.`, links: [{ label: "Open Equipment", href: "/equipment" }] }, context: { ...ctx, draft: undefined } };
 
       const charges = jobCharges(job, rate, machineHours, recs.taxRate, attachments, extras);
@@ -530,7 +582,7 @@ async function plan(env: Env, recs: Records, ctx: AgentContext, draft: Draft): P
       if (job.equipment) rows.push({ label: "Machine hours", value: machineHours > 0 ? `${fmtNum(machineHours)} h on ${job.equipment.name}` : `None on ${job.equipment.name} (attachment only)` });
       const attUsed = attachments.filter((a) => a.hours > 0);
       if (attUsed.length) rows.push({ label: attUsed.length > 1 ? "Attachments" : "Attachment", value: attUsed.map((a) => `${a.name} ${fmtNum(a.hours)} h`).join(", ") });
-      if (extras.length) rows.push({ label: extras.length > 1 ? "Other machines" : "Other machine", value: extras.map((e) => `${e.name} ${fmtNum(e.hours)} h`).join(", ") });
+      if (extras.length) rows.push({ label: extras.length > 1 ? "Other machines" : "Other machine", value: extras.map((e) => `${e.name} ${e.hours > 0 ? `${fmtNum(e.hours)} h` : "not used"}`).join(", ") });
       for (const m of meterChanges(job, machineHours, attachments, extras, recs)) rows.push({ label: `${m.name} hour meter`, value: `${fmtNum(m.from)} → ${fmtNum(m.to)} h` });
 
       return propose(env, recs, ctx, draft, "complete_job", { jobId: job.id, hours: machineHours, rate, attachments, extras, expectedTotal: charges.total }, {
@@ -545,12 +597,13 @@ async function plan(env: Env, recs: Records, ctx: AgentContext, draft: Draft): P
     case "create_invoice": {
       const j = await needJob(env, recs, draft, scratch, "completed");
       if (j) return j.kind === "ask" ? ask("job", j.reply, j.options) : { result: { reply: j.reply, links: j.links }, context: { ...ctx, draft: undefined } };
-      const job = await prisma.job.findFirst({ where: { id: draft.jobId, organizationId: env.orgId }, include: { customer: true, equipment: true, invoice: true } });
+      const job = await prisma.job.findFirst({ where: { id: draft.jobId, organizationId: env.orgId }, include: { customer: true, equipment: true, invoice: true, machines: { include: { equipment: true }, orderBy: { createdAt: "asc" } } } });
       if (!job) return { result: { reply: "I couldn't find that job any more." }, context: { ...ctx, draft: undefined } };
       if (job.invoice) return { result: { reply: `"${job.title}" already has invoice ${job.invoice.number}.`, links: [{ label: "Open Invoices", href: "/invoices" }] }, context: { ...ctx, draft: undefined } };
-      if (!job.actualHours) return { result: { reply: `"${job.title}" has no worked hours saved. Tell me "finish the ${job.customer.name} job, we worked 8 hours" or update it on the Schedule page.` }, context: { ...ctx, draft: undefined } };
+      const anyUsage = !!job.actualHours || job.machines.some((m) => (m.hours || 0) > 0) || (Array.isArray(job.attachmentUsage) && (job.attachmentUsage as any[]).some((a) => Number(a.hours ?? a.quantity) > 0));
+      if (!anyUsage) return { result: { reply: `"${job.title}" has no worked hours saved. Tell me "finish the ${job.customer.name} job, we worked 8 hours" or update it on the Schedule page.` }, context: { ...ctx, draft: undefined } };
       const rate = job.quotedEquipmentRate ?? (job.equipment?.hourlyRate || 0);
-      const charges = jobCharges(job, rate, job.actualHours, recs.taxRate);
+      const charges = jobCharges(job, rate, job.actualHours || 0, recs.taxRate, undefined, extraMachineCharges(job).map((e) => ({ id: "", ...e })));
       if (charges.missing.length || !charges.lines.length) return { result: { reply: `I can't price this job: missing ${charges.missing.join(", ") || "billable lines"}. Check the machine's rate on the Equipment page.` }, context: { ...ctx, draft: undefined } };
       return propose(env, recs, ctx, draft, "create_invoice", { jobId: job.id, rate, expectedTotal: charges.total }, {
         title: "Create draft invoice",
@@ -718,12 +771,15 @@ async function execute(env: Env, tool: string, p: any): Promise<{ ok: true; repl
     case "create_job": {
       const customer = await prisma.customer.findFirst({ where: { id: p.customerId, organizationId: orgId, archivedAt: null } });
       if (!customer) return { ok: false, reply: "That customer no longer exists or was archived, so nothing was saved." };
-      const eq = p.equipmentId ? await prisma.equipment.findFirst({ where: { id: p.equipmentId, organizationId: orgId } }) : null;
-      if (p.equipmentId && !eq) return { ok: false, reply: "That machine no longer exists, so nothing was saved." };
+      const ids: string[] = Array.isArray(p.equipmentIds) ? p.equipmentIds : p.equipmentId ? [p.equipmentId] : [];
+      const found = ids.length ? await prisma.equipment.findMany({ where: { id: { in: ids }, organizationId: orgId } }) : [];
+      if (found.length !== ids.length) return { ok: false, reply: "One of those machines no longer exists, so nothing was saved." };
+      const [main, ...extras] = ids.map((id) => found.find((m) => m.id === id)!);
       const job = await prisma.job.create({
         data: {
-          title: p.title, organizationId: orgId, customerId: customer.id, equipmentId: eq?.id || null,
-          quotedEquipmentRate: eq?.hourlyRate || null, startDate: new Date(p.startDate), status: "Scheduled",
+          title: p.title, organizationId: orgId, customerId: customer.id, equipmentId: main?.id || null,
+          quotedEquipmentRate: main?.hourlyRate || null, startDate: new Date(p.startDate), status: "Scheduled",
+          machines: extras.length ? { create: extras.map((m) => ({ equipmentId: m.id, rate: m.hourlyRate || null })) } : undefined,
         },
       });
       return { ok: true, reply: `Job scheduled for ${customer.name} on ${describeInstant(job.startDate!, env.tz, false, p.timeSet)}.`, links: [{ label: "Open Schedule", href: "/schedule" }], data: { jobId: job.id } };
@@ -768,18 +824,21 @@ async function execute(env: Env, tool: string, p: any): Promise<{ ok: true; repl
       if (!quote) return { ok: false, reply: "That quote no longer exists." };
       if (quote.job) return { ok: false, reply: "That quote has already been turned into a job." };
       if (quote.status !== "Accepted") return { ok: false, reply: "Only accepted quotes can become jobs." };
-      const eqLine = quote.lines.find((l) => l.lineType === "equipment");
+      const ids = [...new Set(quote.lines.filter((l) => l.lineType === "equipment" && l.equipmentId).map((l) => l.equipmentId as string))];
+      const found = ids.length ? await prisma.equipment.findMany({ where: { id: { in: ids }, organizationId: orgId } }) : [];
+      const [main, ...extras] = ids.map((id) => found.find((m) => m.id === id)).filter(Boolean) as typeof found;
       const job = await prisma.job.create({
         data: {
-          title: quote.jobName, organizationId: orgId, customerId: quote.customerId, quoteId: quote.id, equipmentId: eqLine?.equipmentId || null,
-          startDate: new Date(p.startDate), location: quote.location, notes: quote.notes, status: "Scheduled", quotedEquipmentRate: eqLine?.rate ?? null,
+          title: quote.jobName, organizationId: orgId, customerId: quote.customerId, quoteId: quote.id, equipmentId: main?.id || null,
+          startDate: new Date(p.startDate), location: quote.location, notes: quote.notes, status: "Scheduled", quotedEquipmentRate: main ? rateFor(main, quote.lines) : null,
+          machines: extras.length ? { create: extras.map((m) => ({ equipmentId: m.id, rate: rateFor(m, quote.lines) })) } : undefined,
           attachmentUsage: quote.lines.filter((l) => l.lineType === "attachment" && l.attachmentId).map((l) => ({ id: l.attachmentId, name: l.attachmentName || l.description, rate: l.rate, hours: l.quantity, quantity: l.quantity, unit: l.unit, amount: l.amount, billingMethod: l.billingMethod })),
         },
       });
       return { ok: true, reply: `Quote ${quote.number} is now a scheduled job for ${quote.customer.name}.`, links: [{ label: "Open Schedule", href: "/schedule" }], data: { jobId: job.id } };
     }
     case "complete_job": {
-      const job = await prisma.job.findFirst({ where: { id: p.jobId, organizationId: orgId }, include: { customer: true, equipment: true, invoice: true } });
+      const job = await prisma.job.findFirst({ where: { id: p.jobId, organizationId: orgId }, include: { customer: true, equipment: true, invoice: true, machines: true } });
       if (!job) return { ok: false, reply: "That job no longer exists." };
       if (job.status === "Completed") return { ok: false, reply: "That job is already completed." };
       const hours = Number(p.hours) || 0;
@@ -795,7 +854,9 @@ async function execute(env: Env, tool: string, p: any): Promise<{ ok: true; repl
       const extraSaved = [];
       for (const e of extras) {
         const saved = await prisma.equipment.findFirst({ where: { id: e.id, organizationId: orgId } });
-        if (!saved || saved.hourlyRate !== e.rate) return { ok: false, reply: "A machine's rate changed since I prepared this, so nothing was saved. Ask again for an updated preview." };
+        const bookedRow = job.machines.find((m) => m.equipmentId === e.id);
+        const expected = bookedRow ? bookedRow.rate ?? (saved?.hourlyRate || 0) : saved?.hourlyRate;
+        if (!saved || (e.hours > 0 && expected !== e.rate)) return { ok: false, reply: "A machine's rate changed since I prepared this, so nothing was saved. Ask again for an updated preview." };
         extraSaved.push(saved);
       }
       const rate = job.quotedEquipmentRate ?? (job.equipment?.hourlyRate || 0);
@@ -810,9 +871,16 @@ async function execute(env: Env, tool: string, p: any): Promise<{ ok: true; repl
             status: "Completed", completedAt: new Date(), actualHours: hours,
             actualAttachmentHours: attachments.reduce((s, a) => s + (a.hours || 0), 0) || null,
             attachmentUsage: attachments.map((a) => ({ id: a.id, name: a.name, rate: a.rate, hours: a.hours, quantity: a.hours, unit: "hours", amount: round2(a.rate * a.hours) })),
-            completionNotes: extras.length ? `Also used: ${extras.map((e) => `${e.name} ${e.hours} h`).join(", ")}.` : job.completionNotes,
           },
         });
+        // Every other machine is saved on the job with its hours and rate, so utilization and invoices see it.
+        for (const e of extras) {
+          await tx.jobMachine.upsert({
+            where: { jobId_equipmentId: { jobId: job.id, equipmentId: e.id } },
+            create: { jobId: job.id, equipmentId: e.id, rate: e.rate || null, hours: e.hours },
+            update: { hours: e.hours },
+          });
+        }
         for (const m of meters) await tx.equipment.update({ where: { id: m.id }, data: { hourMeter: m.to } });
         if (job.invoice) return null;
         return tx.invoice.create({
@@ -828,11 +896,11 @@ async function execute(env: Env, tool: string, p: any): Promise<{ ok: true; repl
     }
 
     case "create_invoice": {
-      const job = await prisma.job.findFirst({ where: { id: p.jobId, organizationId: orgId }, include: { customer: true, equipment: true, invoice: true } });
+      const job = await prisma.job.findFirst({ where: { id: p.jobId, organizationId: orgId }, include: { customer: true, equipment: true, invoice: true, machines: { include: { equipment: true }, orderBy: { createdAt: "asc" } } } });
       if (!job) return { ok: false, reply: "That job no longer exists." };
       if (job.invoice) return { ok: false, reply: `That job already has invoice ${job.invoice.number}.` };
       const rate = job.quotedEquipmentRate ?? (job.equipment?.hourlyRate || 0);
-      const charges = jobCharges(job, rate, job.actualHours || 0, org?.taxRate || 0);
+      const charges = jobCharges(job, rate, job.actualHours || 0, org?.taxRate || 0, undefined, extraMachineCharges(job).map((e) => ({ id: "", ...e })));
       if (rate !== p.rate || charges.total !== p.expectedTotal) return { ok: false, reply: "The figures changed since I prepared this, so nothing was saved. Ask again for an updated preview." };
       const inv = await prisma.$transaction(async (tx) => tx.invoice.create({
         data: {
@@ -848,7 +916,7 @@ async function execute(env: Env, tool: string, p: any): Promise<{ ok: true; repl
 }
 
 type JobAttachment = { id: string; name: string; rate: number; hours: number; fromQuote?: boolean; equipmentId?: string | null };
-type JobExtraMachine = { id: string; name: string; unit?: string | null; rate: number; hours: number };
+type JobExtraMachine = { id: string; name: string; unit?: string | null; rate: number; hours: number; booked?: boolean };
 
 function jobCharges(
   job: { equipment: { name: string; unitNumber: string } | null; attachmentUsage: unknown; fuelCost: number | null },
@@ -866,20 +934,21 @@ function jobCharges(
   });
 }
 
-/** Hour meter changes: the job's machine counts its own hours plus attachments run on it; other machines count their own. */
+/** Hour meter changes: each machine counts its own hours plus the attachment hours run on it (same rule as the Schedule page). */
 function meterChanges(
   job: { equipment: { id: string; name: string; hourMeter: number | null } | null },
   hours: number, attachments: JobAttachment[], extras: JobExtraMachine[], recs: Records,
 ) {
+  const machineHours = [
+    ...(job.equipment ? [{ equipmentId: job.equipment.id, hours }] : []),
+    ...extras.map((e) => ({ equipmentId: e.id, hours: e.hours })),
+  ];
+  const owners = Object.fromEntries(attachments.map((a) => [a.id, a.equipmentId ?? recs.attachments.find((x) => x.id === a.id)?.equipmentId]));
+  const add = meterAdditions(machineHours, attachments, owners);
   const out: { id: string; name: string; from: number; to: number }[] = [];
-  if (job.equipment) {
-    const onMain = attachments.filter((a) => (a.equipmentId ?? recs.attachments.find((x) => x.id === a.id)?.equipmentId) === job.equipment!.id).reduce((s, a) => s + (a.hours || 0), 0);
-    const add = hours + onMain;
-    if (add > 0) out.push({ id: job.equipment.id, name: job.equipment.name, from: job.equipment.hourMeter ?? 0, to: (job.equipment.hourMeter ?? 0) + add });
-  }
-  for (const e of extras) {
-    const m = recs.equipment.find((x) => x.id === e.id);
-    if (m && e.hours > 0) out.push({ id: m.id, name: m.name, from: m.hourMeter ?? 0, to: (m.hourMeter ?? 0) + e.hours });
+  for (const [id, h] of Object.entries(add)) {
+    const m = job.equipment?.id === id ? job.equipment : recs.equipment.find((x) => x.id === id);
+    if (m) out.push({ id, name: m.name, from: m.hourMeter ?? 0, to: (m.hourMeter ?? 0) + h });
   }
   return out;
 }
@@ -906,13 +975,13 @@ async function answerQuestion(env: Env, recs: Records, intent: string, message: 
       const [jobs, outstanding, due] = await Promise.all([
         prisma.job.findMany({
           where: { organizationId: orgId, status: { not: "Cancelled" }, startDate: { gte: zonedTime(day, "00:00", env.tz), lte: zonedTime(day, "23:59", env.tz) } },
-          include: { customer: { select: { name: true } }, equipment: { select: { name: true } } }, orderBy: { startDate: "asc" },
+          include: { customer: { select: { name: true } }, equipment: { select: { name: true } }, machines: { include: { equipment: { select: { name: true } } } } }, orderBy: { startDate: "asc" },
         }),
         outstandingInvoices(orgId),
         maintenanceDue(orgId),
       ]);
       const label = isToday ? "today" : `on ${formatDay(day)}`;
-      const jobLines = jobs.map((j) => `• ${clockLabel(j.startDate!, env.tz)}${j.title} – ${j.customer.name}${j.equipment ? `, ${j.equipment.name}` : ", no machine assigned"} (${j.status})`);
+      const jobLines = jobs.map((j) => `• ${clockLabel(j.startDate!, env.tz)}${j.title} – ${j.customer.name}${j.equipment || j.machines.length ? `, ${[j.equipment?.name, ...j.machines.map((m) => m.equipment.name)].filter(Boolean).join(" & ")}` : ", no machine assigned"} (${j.status})`);
       const parts = [jobs.length ? `${jobs.length} job${jobs.length === 1 ? "" : "s"} ${label}:\n${jobLines.join("\n")}` : `No jobs scheduled ${label}.`];
       if (isToday) {
         parts.push(outstanding.invoices.length ? `Unpaid invoices: ${outstanding.invoices.length}, ${money(outstanding.total)} outstanding${outstanding.overdue ? ` (${outstanding.overdue} overdue)` : ""}.` : "No unpaid invoices.");
@@ -939,11 +1008,14 @@ async function answerQuestion(env: Env, recs: Records, intent: string, message: 
       const machines = eqPick.match ? recs.equipment.filter((e) => e.id === eqPick.match!.id) : recs.equipment;
       if (!machines.length) return { reply: "You don't have any machines saved yet.", links: [{ label: "Open Equipment", href: "/equipment" }] };
       const jobs = await prisma.job.findMany({
-        where: { organizationId: orgId, equipmentId: { in: machines.map((m) => m.id) }, status: OPEN_JOB, startDate: { gte: zonedTime(day, "00:00", env.tz), lte: zonedTime(day, "23:59", env.tz) } },
-        include: { customer: { select: { name: true } } },
+        where: {
+          organizationId: orgId, status: OPEN_JOB, startDate: { gte: zonedTime(day, "00:00", env.tz), lte: zonedTime(day, "23:59", env.tz) },
+          OR: [{ equipmentId: { in: machines.map((m) => m.id) } }, { machines: { some: { equipmentId: { in: machines.map((m) => m.id) } } } }],
+        },
+        include: { customer: { select: { name: true } }, machines: { select: { equipmentId: true } } },
       });
       const lines = machines.map((m) => {
-        const booked = jobs.filter((j) => j.equipmentId === m.id);
+        const booked = jobs.filter((j) => j.equipmentId === m.id || j.machines.some((x) => x.equipmentId === m.id));
         if (m.status !== "Available" && m.status !== "In Use") return `• ${equipmentLabel(m)}: ${m.status.toLowerCase()}`;
         return booked.length ? `• ${equipmentLabel(m)}: booked (${booked.map((b) => b.customer.name).join(", ")})` : `• ${equipmentLabel(m)}: free`;
       });

@@ -304,6 +304,12 @@ export default function QuotesPage() {
               <option value="">No equipment</option>
               {equipment.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.unitNumber})</option>)}
             </select>
+            {(() => {
+              const quoted = [...new Set((convertTarget?.lines || []).filter((l: any) => l.lineType === "equipment" && l.equipmentId).map((l: any) => l.equipmentId as string))];
+              return quoted.length > 1 ? (
+                <span className="mt-1 block text-[11px]">This is the main machine. The other {quoted.length - 1} quoted machine{quoted.length > 2 ? "s are" : " is"} added to the job too, at the quoted rates.</span>
+              ) : null;
+            })()}
           </label>
           <div className="grid grid-cols-2 gap-2">
             <label className="text-xs text-muted-foreground">Start date *

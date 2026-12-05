@@ -297,9 +297,14 @@ export default function InvoicesPage() {
                 customerId: job.customerId || "",
                 description: job.title || "",
               });
-              if (job.equipmentId) {
-                setSelectedEquipment([job.equipmentId]);
-                setEquipmentHours({});
+              // Every machine on the job, with its hours if the job was already finished.
+              const ids = [job.equipmentId, ...(job.machines || []).map((m: any) => m.equipmentId)].filter(Boolean) as string[];
+              if (ids.length) {
+                setSelectedEquipment(ids);
+                const hours: Record<string, number> = {};
+                if (job.equipmentId && job.actualHours != null) hours[job.equipmentId] = job.actualHours;
+                for (const m of job.machines || []) if (m.hours != null) hours[m.equipmentId] = m.hours;
+                setEquipmentHours(hours);
               }
               setWizardStep(1);
               setFormError("Enter the actual machine hours for this job before generating the invoice.");

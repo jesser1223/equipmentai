@@ -56,6 +56,7 @@ export default function UtilizationPage() {
     if (to) params.set("to", to);
     if (equipmentId) params.set("equipmentId", equipmentId);
     if (search) params.set("search", search);
+    params.set("tz", Intl.DateTimeFormat().resolvedOptions().timeZone);
     const res = await fetch(`/api/utilization?${params}`);
     const json = await res.json();
     setData(json);

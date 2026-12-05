@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@/auth";
 import { blockedOrganizationResponse } from "@/lib/access-guard";
 import { prisma } from "@/lib/prisma";
+import { findMachineConflict, requestedMachineIds } from "@/lib/job-machines";
 
 export async function GET() {
   const session = await auth();
@@ -12,7 +13,12 @@ export async function GET() {
 
   const jobs = await prisma.job.findMany({
     where: { organizationId: orgId },
-    include: { customer: true, equipment: true, invoice: { select: { id: true, number: true, status: true } } },
+    include: {
+      customer: true,
+      equipment: true,
+      machines: { include: { equipment: true }, orderBy: { createdAt: "asc" } },
+      invoice: { select: { id: true, number: true, status: true } },
+    },
     orderBy: { startDate: "asc" },
   });
   return NextResponse.json(jobs);
@@ -26,6 +32,8 @@ export async function POST(req: Request) {
   if (!orgId) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
 
   const body = await req.json();
+  const title = String(body.title || "").trim();
+  if (!title) return NextResponse.json({ error: "Job title is required." }, { status: 400 });
   const customer = await prisma.customer.findFirst({
     where: { id: body.customerId, organizationId: orgId, archivedAt: null },
   });
@@ -33,44 +41,36 @@ export async function POST(req: Request) {
 
   const start = body.startDate ? new Date(body.startDate) : null;
   const end = body.endDate ? new Date(body.endDate) : null;
+  if (start && end && end < start) return NextResponse.json({ error: "End date cannot be before the start date." }, { status: 400 });
 
-  // Simple conflict check
-  if (body.equipmentId && start && end) {
-    const conflict = await prisma.job.findFirst({
-      where: {
-        organizationId: orgId,
-        equipmentId: body.equipmentId,
-        status: { not: "Cancelled" },
-        startDate: { lt: end },
-        endDate: { gt: start },
-      },
-    });
-    if (conflict && !body.override) {
-      return NextResponse.json({ error: "Equipment already scheduled in that window", conflictId: conflict.id }, { status: 409 });
-    }
+  // Every machine on the job: the first is the main machine, the rest are extras.
+  const ids = requestedMachineIds(body);
+  const machines = ids.length ? await prisma.equipment.findMany({ where: { id: { in: ids }, organizationId: orgId } }) : [];
+  if (machines.length !== ids.length) return NextResponse.json({ error: "Equipment not found." }, { status: 400 });
+  const ordered = ids.map((id) => machines.find((m) => m.id === id)!);
+
+  const conflict = await findMachineConflict(prisma, orgId, ids, start, end);
+  if (conflict && !body.override) {
+    return NextResponse.json({ error: `Equipment already scheduled in that window ("${conflict.title}")`, conflictId: conflict.id }, { status: 409 });
   }
 
-  const location = body.location?.trim() || null;
-  const equipment = body.equipmentId
-    ? await prisma.equipment.findFirst({ where: { id: body.equipmentId, organizationId: orgId } })
-    : null;
-  if (body.equipmentId && !equipment) return NextResponse.json({ error: "Equipment not found." }, { status: 400 });
-
+  const [main, ...extras] = ordered;
   const job = await prisma.job.create({
     data: {
-      title: body.title,
+      title,
       organizationId: orgId,
-      customerId: body.customerId,
-      equipmentId: equipment?.id || null,
-      // Lock in the machine's rate at booking so the invoice uses the agreed price.
-      quotedEquipmentRate: equipment?.hourlyRate ? equipment.hourlyRate : null,
+      customerId: customer.id,
+      equipmentId: main?.id || null,
+      // Lock in each machine's rate at booking so the invoice uses the agreed price.
+      quotedEquipmentRate: main?.hourlyRate ? main.hourlyRate : null,
+      machines: extras.length ? { create: extras.map((m) => ({ equipmentId: m.id, rate: m.hourlyRate || null })) } : undefined,
       startDate: start,
       endDate: end,
-      location,
-      notes: body.notes,
+      location: body.location?.trim() || null,
+      notes: body.notes || null,
       status: "Scheduled",
     },
-    include: { customer: true, equipment: true },
+    include: { customer: true, equipment: true, machines: { include: { equipment: true } } },
   });
 
   return NextResponse.json(job);

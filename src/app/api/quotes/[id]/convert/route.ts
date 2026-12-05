@@ -3,6 +3,7 @@ import { auth } from "@/auth";
 import { blockedOrganizationResponse } from "@/lib/access-guard";
 import { validateQuoteConversion } from "@/lib/quotes";
 import { prisma } from "@/lib/prisma";
+import { rateFor } from "@/lib/job-machines";
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
@@ -26,13 +27,18 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       const check = validateQuoteConversion(quote, body);
       if (typeof check === "string") throw new Error(check);
 
-      if (check.equipmentId) {
-        const equipment = await tx.equipment.findFirst({
-          where: { id: check.equipmentId, organizationId: orgId },
-        });
-        if (!equipment) throw new Error("Equipment not found.");
-      }
+      // Main machine: the one chosen, else the first quoted machine. A chosen machine the quote didn't list takes the
+      // first quoted machine's place. Every other quoted machine comes along as an extra.
+      const quotedIds = [...new Set(quote.lines.filter((l) => l.lineType === "equipment" && l.equipmentId).map((l) => l.equipmentId as string))];
+      const rest = check.equipmentId && !quotedIds.includes(check.equipmentId) ? quotedIds.slice(1) : quotedIds;
+      const ids = [...new Set([check.equipmentId, ...rest].filter(Boolean) as string[])];
+      const machines = ids.length ? await tx.equipment.findMany({ where: { id: { in: ids }, organizationId: orgId } }) : [];
+      if (check.equipmentId && !machines.some((m) => m.id === check.equipmentId)) throw new Error("Equipment not found.");
+      const ordered = ids.map((mid) => machines.find((m) => m.id === mid)).filter(Boolean) as typeof machines;
+      const [main, ...extras] = ordered;
 
+      const start = new Date(check.startDate);
+      const end = check.endDate ? new Date(check.endDate) : null;
       const existing = await tx.job.findUnique({ where: { quoteId: id } });
       if (existing) throw new Error("This quote has already been converted to a job.");
 
@@ -42,13 +48,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           organizationId: orgId,
           customerId: quote.customerId,
           quoteId: quote.id,
-          equipmentId: check.equipmentId,
-          startDate: new Date(check.startDate),
-          endDate: check.endDate ? new Date(check.endDate) : null,
+          equipmentId: main?.id || null,
+          startDate: start,
+          endDate: end,
           location: check.location,
           notes: body.notes ?? quote.notes,
           status: "Scheduled",
-          quotedEquipmentRate: quote.lines.find((l) => l.lineType === "equipment")?.rate ?? null,
+          quotedEquipmentRate: main ? rateFor(main, quote.lines) : null,
+          machines: extras.length ? { create: extras.map((m) => ({ equipmentId: m.id, rate: rateFor(m, quote.lines) })) } : undefined,
           attachmentUsage: quote.lines
             .filter((l) => l.lineType === "attachment" && l.attachmentId)
             .map((l) => ({
@@ -62,7 +69,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
               billingMethod: l.billingMethod,
             })),
         },
-        include: { customer: true, equipment: true, quote: true },
+        include: { customer: true, equipment: true, quote: true, machines: { include: { equipment: true } } },
       });
     });
 

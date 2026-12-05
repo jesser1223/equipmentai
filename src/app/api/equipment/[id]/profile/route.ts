@@ -30,11 +30,12 @@ export async function GET(_: Request, { params }: { params: Promise<{ id: string
         })
       : Promise.resolve([]),
     prisma.job.findMany({
-      where: { equipmentId: id, organizationId: orgId },
+      where: { organizationId: orgId, OR: [{ equipmentId: id }, { machines: { some: { equipmentId: id } } }] },
       orderBy: { startDate: "desc" },
       include: {
         customer: { select: { id: true, name: true } },
         invoice: { select: { id: true, number: true, status: true, total: true } },
+        machines: { where: { equipmentId: id }, select: { hours: true } },
       },
     }),
   ]);
@@ -52,7 +53,8 @@ export async function GET(_: Request, { params }: { params: Promise<{ id: string
     attachments,
     maintenanceRecords,
     documents,
-    jobs,
+    // Hours this machine ran on each job (main machine or an extra one).
+    jobs: jobs.map((job: any) => ({ ...job, machineHours: job.equipmentId === id ? job.actualHours : job.machines[0]?.hours ?? null })),
     jobCount: jobs.length,
     invoicedRevenue,
   });

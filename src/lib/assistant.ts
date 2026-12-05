@@ -90,14 +90,20 @@ export function detectIntent(raw: string, context: AssistantContext = {}) {
   if (/(actually|change that|make it|use the other|add the)/.test(text) && context.draft) return context.draft.intent || "reschedule_job";
   const scores: Record<string, number> = {};
   for (const [intent, cues] of Object.entries(INTENT_CUES)) {
-    scores[intent] = cues.reduce((score, cue) => score + (text.includes(cue) ? cue.split(" ").length : 0), 0);
+    // Whole words only: "book" must not count as "ok", nor "snow" as "no".
+    scores[intent] = cues.reduce((score, cue) => score + (cueMatches(text, cue) ? cue.split(" ").length : 0), 0);
   }
-  if (/(book|schedule|put).*(tomorrow|today|monday|tuesday|wednesday|thursday|friday|saturday|sunday)/.test(text)) scores.create_job = (scores.create_job || 0) + 3;
+  if (/(book|schedule|put).*(tomorrow|today|monday|tuesday|wednesday|thursday|friday|saturday|sunday|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|\d{4}-\d{2}-\d{2})/.test(text)) scores.create_job = (scores.create_job || 0) + 3;
   if (/we worked|worked \d+/.test(text)) scores.complete_job = (scores.complete_job || 0) + 3;
   if (/invoice|bill/.test(text) && /make|create|generate|prepare/.test(text)) scores.create_invoice = (scores.create_invoice || 0) + 3;
   if (/convert|turn into a job|into a job/.test(text)) scores.convert_quote = (scores.convert_quote || 0) + 5;
   const ranked = Object.entries(scores).filter(([, score]) => score > 0).sort((a, b) => b[1] - a[1]);
   return ranked[0]?.[0] || "unknown";
+}
+
+function cueMatches(text: string, cue: string) {
+  const escaped = cue.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(^|[^a-z0-9])${escaped}($|[^a-z0-9])`).test(text);
 }
 
 function hasStrongNewIntent(text: string) {

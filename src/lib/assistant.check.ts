@@ -8,6 +8,9 @@ const checks = [
   ["Finish the Anderson job. We worked nine hours", "complete_job"],
   ["Add customer Northline", "create_customer"],
   ["Is the excavator available?", "availability"],
+  // "book" contains "ok": it must not read as a confirmation.
+  ["Book Bob Smith on January 20 at 8am with the excavator and the digger", "create_job"],
+  ["ok", "confirm"],
 ];
 
 let failed = 0;

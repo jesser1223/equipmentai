@@ -6,6 +6,7 @@ import { Calendar as CalendarIcon } from "lucide-react";
 import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader } from "@/components/ui/page";
 import { Pencil, Plus, Trash2, CheckCircle } from "lucide-react";
 import { calculateJobCharges } from "@/lib/job-billing";
+import { machinesOf } from "@/lib/job-machines";
 import { Modal } from "@/components/ui/modal";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 
@@ -19,7 +20,8 @@ export default function SchedulePage() {
     title: "",
     description: "",
     customerId: "",
-    equipmentId: "",
+    equipmentIds: [""] as string[],
+    machineHours: {} as Record<string, string>,
     startDate: "",
     endDate: "",
     location: "",
@@ -50,6 +52,7 @@ export default function SchedulePage() {
     fuelLiters: "",
     fuelCost: "",
     completionNotes: "",
+    machineHours: {} as Record<string, string>,
     attachments: [] as { id: string; name: string; rate: number; hours: string; used: boolean }[],
   });
   const [completing, setCompleting] = useState(false);
@@ -90,7 +93,8 @@ export default function SchedulePage() {
       title: job.title || "",
       description: "",
       customerId: job.customerId || "",
-      equipmentId: job.equipmentId || "",
+      equipmentIds: [job.equipmentId || "", ...(job.machines || []).map((m: any) => m.equipmentId)],
+      machineHours: Object.fromEntries((job.machines || []).map((m: any) => [m.equipmentId, m.hours != null ? String(m.hours) : ""])),
       startDate: toDateInput(job.startDate),
       endDate: toDateInput(job.endDate),
       location: job.location || "",
@@ -135,6 +139,7 @@ export default function SchedulePage() {
   useEffect(() => { load(); }, []);
 
   const selectedCustomer = customers.find((c) => c.id === form.customerId);
+  const editingJob = editingId ? jobs.find((j) => j.id === editingId) : null;
 
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -143,26 +148,37 @@ export default function SchedulePage() {
       setError("Job title and customer are required.");
       return;
     }
-    if (!form.street.trim() || !form.city.trim()) {
-      setError("Street address and city are required so the job can be placed on the map.");
+    // The address is optional, but a street with no city (or the other way round) can't be put on the map.
+    if (!!form.street.trim() !== !!form.city.trim()) {
+      setError("Enter both a street address and a city, or leave both empty.");
       return;
     }
-    const location = [form.street, form.city, form.province, form.postalCode, form.country]
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .join(", ");
+    const location = form.street.trim()
+      ? [form.street, form.city, form.province, form.postalCode, form.country].map((part) => part.trim()).filter(Boolean).join(", ")
+      : "";
+    const equipmentIds = form.equipmentIds.filter(Boolean);
+    if (form.equipmentIds.length > 1 && !form.equipmentIds[0]) {
+      setError("Pick the main machine first, or remove the empty machine rows.");
+      return;
+    }
     setSaving(true);
     const res = await fetch(editingId ? `/api/jobs/${editingId}` : "/api/jobs", {
       method: editingId ? "PATCH" : "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...form, location }),
+      body: JSON.stringify({
+        ...form,
+        location,
+        equipmentIds,
+        machineHours: editingJob?.status === "Completed" ? form.machineHours : undefined,
+      }),
     });
     setSaving(false);
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      const data = await res.json();
       setError(data.error || "Could not save job");
       return;
     }
+    if (data.notice) setNotice({ message: data.notice, tone: "success" });
     setShowForm(false);
     setEditingId(null);
     setForm(emptyForm);
@@ -173,8 +189,16 @@ export default function SchedulePage() {
     if (!toComplete) return;
     const hours = Number(completeForm.actualHours);
     if (toComplete.equipmentId && (!completeForm.actualHours || isNaN(hours) || hours < 0)) {
-      setCompleteError("Enter actual equipment hours (0 or more).");
+      setCompleteError("Enter the main machine's hours (0 or more).");
       return;
+    }
+    const extras = machinesOf(toComplete).filter((m) => !m.primary);
+    for (const m of extras) {
+      const h = Number(completeForm.machineHours[m.equipmentId]);
+      if (completeForm.machineHours[m.equipmentId] === undefined || completeForm.machineHours[m.equipmentId] === "" || isNaN(h) || h < 0) {
+        setCompleteError(`Enter the hours for ${m.name} (0 if it wasn't used).`);
+        return;
+      }
     }
     const usedAtts = completeForm.attachments.filter(a => a.used);
     const attHours = usedAtts.reduce((sum, a) => sum + (Number(a.hours) || 0), 0);
@@ -195,6 +219,7 @@ export default function SchedulePage() {
           fuelCost: completeForm.fuelCost ? Number(completeForm.fuelCost) : null,
           completionNotes: notes || null,
           attachments: usedAtts.map(a => ({ id: a.id, name: a.name, rate: a.rate, hours: Number(a.hours) || 0 })),
+          machines: extras.map((m) => ({ equipmentId: m.equipmentId, hours: Number(completeForm.machineHours[m.equipmentId]) || 0 })),
         }),
       });
       const data = await res.json();
@@ -203,7 +228,7 @@ export default function SchedulePage() {
         return;
       }
       setToComplete(null);
-      setCompleteForm({ actualHours: "", actualAttachmentHours: "", drivingHours: "", fuelLiters: "", fuelCost: "", completionNotes: "", attachments: [] });
+      setCompleteForm({ actualHours: "", actualAttachmentHours: "", drivingHours: "", fuelLiters: "", fuelCost: "", completionNotes: "", machineHours: {}, attachments: [] });
       load();
     } catch {
       setCompleteError("Network error");
@@ -278,7 +303,7 @@ export default function SchedulePage() {
                     {j.startDate ? new Date(j.startDate).toLocaleDateString("en-CA", { weekday: "short", month: "short", day: "numeric" }) + (new Date(j.startDate).getHours() || new Date(j.startDate).getMinutes() ? ` at ${new Date(j.startDate).toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit" })}` : "") : "Unscheduled"}
                     {j.endDate ? ` – ${new Date(j.endDate).toLocaleDateString()}` : ""}
                     {" · "}{j.status}
-                    {j.equipment ? ` · ${j.equipment.name}` : ""}
+                    {machinesOf(j).length ? ` · ${machinesOf(j).map((m) => m.name).join(", ")}` : ""}
                   </div>
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -289,8 +314,9 @@ export default function SchedulePage() {
                     <button
                       onClick={() => {
                         setCompleteError("");
-                        const eq = equipment.find((e: any) => e.id === j.equipmentId);
-                        const atts = (eq?.attachments || []).map((a: any) => ({
+                        // Attachments of every machine on the job.
+                        const ids = machinesOf(j).map((m) => m.equipmentId);
+                        const atts = equipment.filter((e: any) => ids.includes(e.id)).flatMap((e: any) => e.attachments || []).map((a: any) => ({
                           id: a.id,
                           name: a.name,
                           rate: a.rate || 0,
@@ -304,13 +330,14 @@ export default function SchedulePage() {
                           fuelLiters: "",
                           fuelCost: "",
                           completionNotes: "",
+                          machineHours: {},
                           attachments: atts,
                         });
                         setToComplete(j);
                       }}
                       className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5"
                     >
-                      <CheckCircle className="mr-1 inline h-3.5 w-3.5" /> Complete
+                      <CheckCircle className="mr-1 inline h-3.5 w-3.5" /> Finish job
                     </button>
                   )}
                   {j.status === "Completed" && !j.invoice && (
@@ -367,19 +394,22 @@ export default function SchedulePage() {
             <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })} className="w-full rounded border border-border bg-background px-3 py-2 text-sm">
               <option>Scheduled</option>
               <option>In Progress</option>
-              <option>Completed</option>
+              {editingJob?.status === "Completed" && <option>Completed</option>}
             </select>
+            {editingJob?.status !== "Completed" && (
+              <p className="text-[11px] text-muted-foreground">To complete a job, use “Finish job” on the schedule so the hours are recorded and the hour meters update.</p>
+            )}
           </section>
 
           <section className="space-y-2">
             <h3 className="text-sm font-semibold">Job Location</h3>
-            <p className="text-[11px] text-muted-foreground">Fill each box. Street and city are required so the map can find the job.</p>
-            <label className="text-xs text-muted-foreground">Street Address *</label>
-            <input required value={form.street} onChange={(e) => setForm({ ...form, street: e.target.value })} placeholder="123 Main St" className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
+            <p className="text-[11px] text-muted-foreground">Optional. Add a street and city so the job shows on the map.</p>
+            <label className="text-xs text-muted-foreground">Street Address</label>
+            <input value={form.street} onChange={(e) => setForm({ ...form, street: e.target.value })} placeholder="123 Main St" className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <div>
-                <label className="text-xs text-muted-foreground">City *</label>
-                <input required value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} placeholder="Vancouver" className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
+                <label className="text-xs text-muted-foreground">City</label>
+                <input value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} placeholder="Vancouver" className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
               </div>
               <div>
                 <label className="text-xs text-muted-foreground">Province</label>
@@ -414,11 +444,47 @@ export default function SchedulePage() {
 
           <section className="space-y-2">
             <h3 className="text-sm font-semibold">Equipment and Assignments</h3>
-            <label className="text-xs text-muted-foreground">Equipment</label>
-            <select value={form.equipmentId} onChange={(e) => setForm({ ...form, equipmentId: e.target.value })} className="w-full rounded border border-border bg-background px-3 py-2 text-sm">
-              <option value="">None</option>
-              {equipment.map((eq) => <option key={eq.id} value={eq.id}>{eq.name} ({eq.unitNumber})</option>)}
-            </select>
+            {form.equipmentIds.map((mid, i) => (
+              <div key={i}>
+                <label className="text-xs text-muted-foreground">{i === 0 ? "Main machine" : `Machine ${i + 1}`}</label>
+                <div className="flex gap-2">
+                  <select
+                    value={mid}
+                    onChange={(e) => {
+                      const next = [...form.equipmentIds];
+                      next[i] = e.target.value;
+                      setForm({ ...form, equipmentIds: next });
+                    }}
+                    className="w-full rounded border border-border bg-background px-3 py-2 text-sm"
+                  >
+                    <option value="">{i === 0 ? "None" : "Select a machine"}</option>
+                    {equipment
+                      .filter((eq) => eq.id === mid || !form.equipmentIds.includes(eq.id))
+                      .map((eq) => <option key={eq.id} value={eq.id}>{eq.name} ({eq.unitNumber})</option>)}
+                  </select>
+                  {i > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, equipmentIds: form.equipmentIds.filter((_, k) => k !== i) })}
+                      className="rounded border border-border px-2 text-muted-foreground hover:text-danger"
+                      aria-label="Remove this machine"
+                      title="Remove this machine"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+            {form.equipmentIds.length < equipment.length && (
+              <button
+                type="button"
+                onClick={() => setForm({ ...form, equipmentIds: [...form.equipmentIds, ""] })}
+                className="flex items-center gap-1 text-xs font-medium text-accent hover:underline"
+              >
+                <Plus className="h-3.5 w-3.5" /> Add another machine
+              </button>
+            )}
           </section>
 
           <section className="space-y-2">
@@ -426,14 +492,21 @@ export default function SchedulePage() {
             <textarea value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className="w-full rounded border border-border bg-background px-3 py-2 text-sm" rows={2} placeholder="Access instructions, timing notes…" />
           </section>
 
-          {(form.status === "Completed" || form.actualHours || form.fuelCost) && (
+          {editingJob?.status === "Completed" && form.status === "Completed" && (
             <section className="space-y-2 rounded-lg border border-border p-3">
               <h3 className="text-sm font-semibold">Actual Usage (for billing)</h3>
+              <p className="text-[11px] text-muted-foreground">Changing hours here also corrects each machine's hour meter. An invoice that already exists is not changed.</p>
               <div className="grid grid-cols-2 gap-2">
                 <div>
-                  <label className="text-xs text-muted-foreground">Actual Hours</label>
+                  <label className="text-xs text-muted-foreground">{form.equipmentIds.filter(Boolean).length > 1 ? "Main machine hours" : "Actual Hours"}</label>
                   <input type="number" step="0.1" value={form.actualHours} onChange={(e) => setForm({ ...form, actualHours: e.target.value })} className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
                 </div>
+                {form.equipmentIds.slice(1).filter((mid) => mid && editingJob?.machines?.some((m: any) => m.equipmentId === mid)).map((mid) => (
+                  <div key={mid}>
+                    <label className="text-xs text-muted-foreground">{equipment.find((eq) => eq.id === mid)?.name || "Machine"} hours</label>
+                    <input type="number" step="0.1" min="0" value={form.machineHours[mid] ?? ""} onChange={(e) => setForm({ ...form, machineHours: { ...form.machineHours, [mid]: e.target.value } })} className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
+                  </div>
+                ))}
                 <div>
                   <label className="text-xs text-muted-foreground">Attachment Hours</label>
                   <input type="number" step="0.1" value={form.actualAttachmentHours} onChange={(e) => setForm({ ...form, actualAttachmentHours: e.target.value })} className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
@@ -467,27 +540,31 @@ export default function SchedulePage() {
         </form>
       </Modal>
 
-      <Modal open={!!toComplete} onClose={() => setToComplete(null)} title="Complete Job">
+      <Modal open={!!toComplete} onClose={() => setToComplete(null)} title="Finish job">
         <div className="space-y-4">
           {completeError && <div className="rounded-lg bg-danger/15 px-3 py-2 text-sm text-danger">{completeError}</div>}
 
           <div className="text-sm">
             <div className="font-medium">{toComplete?.title}</div>
-            {(() => {
-              const eq = equipment.find((e: any) => e.id === toComplete?.equipmentId);
-              return eq ? (
-                <div className="text-xs text-muted-foreground">
-                  {eq.name} · Rate: ${eq.hourlyRate || 0}/hour
-                  {(!eq.hourlyRate || eq.hourlyRate <= 0) && <span className="text-amber-400"> (rate not set)</span>}
-                </div>
-              ) : <div className="text-xs text-muted-foreground">No equipment assigned</div>;
-            })()}
+            {toComplete && !machinesOf(toComplete).length && <div className="text-xs text-muted-foreground">No machine on this job. Log attachment hours below if any were used.</div>}
           </div>
 
-          <div>
-            <label className="text-xs text-muted-foreground">Actual equipment hours *</label>
-            <input type="number" step="0.1" min="0" value={completeForm.actualHours} onChange={(e) => setCompleteForm({ ...completeForm, actualHours: e.target.value })} className="w-full rounded border border-border bg-background px-3 py-2 text-sm" placeholder="0.0" />
-          </div>
+          {toComplete && machinesOf(toComplete).map((m) => (
+            <div key={m.equipmentId}>
+              <label className="text-xs text-muted-foreground">
+                {m.name} hours * <span className="text-muted-foreground/80">· ${m.rate || 0}/hour</span>
+                {!m.rate && <span className="text-amber-400"> (rate not set)</span>}
+              </label>
+              <input
+                type="number" step="0.1" min="0" placeholder="0.0"
+                value={m.primary ? completeForm.actualHours : completeForm.machineHours[m.equipmentId] ?? ""}
+                onChange={(e) => m.primary
+                  ? setCompleteForm({ ...completeForm, actualHours: e.target.value })
+                  : setCompleteForm({ ...completeForm, machineHours: { ...completeForm.machineHours, [m.equipmentId]: e.target.value } })}
+                className="w-full rounded border border-border bg-background px-3 py-2 text-sm"
+              />
+            </div>
+          ))}
 
           {completeForm.attachments.length > 0 && (
             <div>
@@ -538,12 +615,16 @@ export default function SchedulePage() {
           <div className="rounded-lg border border-border bg-background/50 p-3 text-sm">
             <div className="mb-2 text-xs font-medium text-muted-foreground">Estimated charges</div>
             {(() => {
-              const eq = equipment.find((e: any) => e.id === toComplete?.equipmentId);
+              const ms = toComplete ? machinesOf(toComplete) : [];
+              const main = ms.find((m) => m.primary);
               const calc = calculateJobCharges({
-                equipmentName: eq?.name,
-                equipmentUnit: eq?.unitNumber,
-                equipmentRate: eq?.hourlyRate,
+                equipmentName: main?.name,
+                equipmentUnit: main?.unitNumber ?? undefined,
+                equipmentRate: main?.rate ?? undefined,
                 actualHours: Number(completeForm.actualHours) || 0,
+                extraMachines: ms.filter((m) => !m.primary).map((m) => ({
+                  name: m.name, unit: m.unitNumber ?? undefined, rate: m.rate || 0, hours: Number(completeForm.machineHours[m.equipmentId]) || 0,
+                })),
                 attachments: completeForm.attachments.filter(a => a.used).map(a => ({
                   id: a.id, name: a.name, rate: a.rate, hours: Number(a.hours) || 0,
                 })),
@@ -568,7 +649,7 @@ export default function SchedulePage() {
           <div className="flex justify-end gap-2">
             <button type="button" onClick={() => setToComplete(null)} className="rounded border border-border px-4 py-2 text-sm">Cancel</button>
             <button type="button" onClick={handleComplete} disabled={completing} className="rounded bg-accent px-4 py-2 text-sm text-accent-foreground disabled:opacity-50">
-              {completing ? "Saving…" : "Confirm Completion"}
+              {completing ? "Saving…" : "Finish job"}
             </button>
           </div>
         </div>

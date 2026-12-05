@@ -227,6 +227,7 @@ model Equipment {
 
   quoteLines    QuoteLine[]
   jobs          Job[]
+  jobMachines   JobMachine[]
   attachments   Attachment[]
   maintenanceRecords MaintenanceRecord[]
   documents     EquipmentDocument[]
@@ -420,6 +421,24 @@ model Job {
   equipmentId String?
   equipment   Equipment? @relation(fields: [equipmentId], references: [id])
   invoice     Invoice?
+  machines    JobMachine[]
+}
+
+/// Extra machines on a job, beyond the main one in Job.equipmentId.
+/// Each keeps the hourly rate agreed when it was booked (or quoted) and its own worked hours.
+model JobMachine {
+  id          String    @id @default(cuid())
+  rate        Float?
+  hours       Float?
+  createdAt   DateTime  @default(now())
+
+  jobId       String
+  job         Job       @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  equipmentId String
+  equipment   Equipment @relation(fields: [equipmentId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, equipmentId])
+  @@index([equipmentId])
 }
 
 model Invoice {

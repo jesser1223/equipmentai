@@ -303,7 +303,7 @@ export default function EquipmentProfilePage() {
                 <div className="text-xs text-muted-foreground">
                   {job.customer?.name || "No customer"}
                   {job.startDate ? ` · ${new Date(job.startDate).toLocaleDateString()}` : ""}
-                  {job.actualHours != null ? ` · ${job.actualHours} hrs` : ""}
+                  {job.machineHours != null ? ` · ${job.machineHours} hrs` : ""}
                   {job.invoice ? ` · ${job.invoice.number} (${job.invoice.status})` : ""}
                 </div>
               </Link>
