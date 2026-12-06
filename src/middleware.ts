@@ -9,7 +9,9 @@ export default auth((req) => {
   const isLoggedIn = !!req.auth;
   const path = req.nextUrl.pathname;
   const isMarketing = path === "/" || MARKETING.some((p) => path === p || path.startsWith(p + "/"));
-  const isPublic = isMarketing || PUBLIC.some((p) => path.startsWith(p)) || path.startsWith("/api/auth") || path.startsWith("/api/signup");
+  const isPublic = isMarketing || PUBLIC.some((p) => path.startsWith(p)) || path.startsWith("/api/auth") || path.startsWith("/api/signup")
+    // JARVIS connection: no browser session; the route itself requires the JARVIS_API_TOKEN bearer secret.
+    || path === "/api/jarvis";
   const isOwner = !!(req.auth?.user as any)?.isOwner;
 
   if (!isLoggedIn && !isPublic) {
