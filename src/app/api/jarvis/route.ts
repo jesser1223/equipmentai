@@ -13,7 +13,6 @@ import { timingSafeEqual, createHash } from "node:crypto";
 import { prisma } from "@/lib/prisma";
 import { trialStartUpdate } from "@/lib/trial";
 
-export const dynamic = "force-dynamic";
 
 function authorized(req: Request) {
   const token = process.env.JARVIS_API_TOKEN?.trim();
