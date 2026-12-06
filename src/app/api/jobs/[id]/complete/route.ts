@@ -4,6 +4,7 @@ import { blockedOrganizationResponse } from "@/lib/access-guard";
 import { prisma } from "@/lib/prisma";
 import { validateHourMeterUpdate } from "@/lib/maintenance";
 import { meterAdditions } from "@/lib/job-machines";
+import { parseDay, requestTimeZone } from "@/lib/dates";
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
@@ -76,7 +77,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       data: {
         status: "Completed",
         completedAt,
-        endDate: body.endDate ? new Date(body.endDate) : job.endDate,
+        endDate: parseDay(body.endDate, requestTimeZone(req), job.endDate) ?? job.endDate,
         actualHours,
         actualAttachmentHours: actualAttachmentHours ?? (attachments.reduce((s, a) => s + a.hours, 0) || null),
         drivingHours,

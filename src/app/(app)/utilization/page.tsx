@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { localDayInput } from "@/lib/day-input";
 
 const presets = [
   { id: "today", label: "Today" },
@@ -34,7 +35,7 @@ function rangeFor(preset: string) {
     start.setMonth(0, 1);
     start.setHours(0, 0, 0, 0);
   }
-  const fmt = (d: Date) => d.toISOString().slice(0, 10);
+  const fmt = (d: Date) => localDayInput(d);
   return { from: fmt(start), to: fmt(end) };
 }
 

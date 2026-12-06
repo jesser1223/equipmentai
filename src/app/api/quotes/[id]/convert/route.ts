@@ -4,6 +4,7 @@ import { blockedOrganizationResponse } from "@/lib/access-guard";
 import { validateQuoteConversion } from "@/lib/quotes";
 import { prisma } from "@/lib/prisma";
 import { rateFor } from "@/lib/job-machines";
+import { parseDay, requestTimeZone } from "@/lib/dates";
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
@@ -37,8 +38,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       const ordered = ids.map((mid) => machines.find((m) => m.id === mid)).filter(Boolean) as typeof machines;
       const [main, ...extras] = ordered;
 
-      const start = new Date(check.startDate);
-      const end = check.endDate ? new Date(check.endDate) : null;
+      const tz = requestTimeZone(req);
+      const start = parseDay(check.startDate, tz) as Date;
+      const end = parseDay(check.endDate, tz);
       const existing = await tx.job.findUnique({ where: { quoteId: id } });
       if (existing) throw new Error("This quote has already been converted to a job.");
 

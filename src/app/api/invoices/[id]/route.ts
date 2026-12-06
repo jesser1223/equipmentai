@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { auth } from "@/auth";
 import { blockedOrganizationResponse } from "@/lib/access-guard";
 import { prisma } from "@/lib/prisma";
+import { parseDay, requestTimeZone } from "@/lib/dates";
 
 export async function GET(_: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
@@ -145,7 +146,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       where: { id },
       data: {
         notes: body.notes ?? invoice.notes,
-        dueDate: body.dueDate ? new Date(body.dueDate) : invoice.dueDate,
+        dueDate: body.dueDate ? parseDay(body.dueDate, requestTimeZone(req), invoice.dueDate) ?? invoice.dueDate : invoice.dueDate,
         subtotal,
         taxRate: org.taxRate,
         taxAmount,

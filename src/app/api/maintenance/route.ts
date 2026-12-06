@@ -3,6 +3,7 @@ import { auth } from "@/auth";
 import { blockedOrganizationResponse } from "@/lib/access-guard";
 import { prisma } from "@/lib/prisma";
 import { calculateTotalCost, validateHourMeterUpdate } from "@/lib/maintenance";
+import { parseDay, requestTimeZone } from "@/lib/dates";
 
 export async function GET(req: Request) {
   const session = await auth();
@@ -50,12 +51,16 @@ export async function POST(req: Request) {
     if (!meterCheck.ok) return NextResponse.json({ error: meterCheck.error }, { status: 400 });
 
     const totalCost = calculateTotalCost(partsCost, labourCost, otherCost);
+    const tz = requestTimeZone(req);
+    const serviceDay = parseDay(serviceDate, tz);
+    if (!serviceDay) return NextResponse.json({ error: "Service date is not a valid date." }, { status: 400 });
+    const nextDay = parseDay(nextServiceDate, tz);
 
     const record = await prisma.maintenanceRecord.create({
       data: {
         equipmentId,
         organizationId: orgId,
-        serviceDate: new Date(serviceDate),
+        serviceDate: serviceDay,
         hourMeterAtService: hourMeterAtService != null ? Number(hourMeterAtService) : null,
         category: String(category),
         description: description || null,
@@ -65,7 +70,7 @@ export async function POST(req: Request) {
         totalCost,
         notes: notes || null,
         nextServiceHours: nextServiceHours != null ? Number(nextServiceHours) : null,
-        nextServiceDate: nextServiceDate ? new Date(nextServiceDate) : null,
+        nextServiceDate: nextDay,
       },
       include: { equipment: { select: { id: true, name: true, unitNumber: true } } },
     });
@@ -73,8 +78,8 @@ export async function POST(req: Request) {
     // Update equipment hour meter and last/next maintenance if provided
     const updates: any = {};
     if (hourMeterAtService != null) updates.hourMeter = Number(hourMeterAtService);
-    updates.lastMaintenanceDate = new Date(serviceDate);
-    if (nextServiceDate) updates.nextMaintenanceDue = new Date(nextServiceDate);
+    updates.lastMaintenanceDate = serviceDay;
+    if (nextDay) updates.nextMaintenanceDue = nextDay;
     if (Object.keys(updates).length) {
       await prisma.equipment.update({
         where: { id: equipmentId },

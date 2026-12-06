@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { EmptyState, LoadingRows, Notice, PageHeader } from "@/components/ui/page";
 import { Plus, Wrench } from "lucide-react";
 import { Modal } from "@/components/ui/modal";
+import { localDayInput } from "@/lib/day-input";
 
 type MaintenanceRecord = {
   id: string;
@@ -139,7 +140,7 @@ function MaintenanceForm({
 }) {
   const [form, setForm] = useState({
     equipmentId: "",
-    serviceDate: new Date().toISOString().slice(0, 10),
+    serviceDate: localDayInput(),
     hourMeterAtService: "",
     category: "Oil Change",
     description: "",

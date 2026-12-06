@@ -3,6 +3,7 @@ import { auth } from "@/auth";
 import { blockedOrganizationResponse } from "@/lib/access-guard";
 import { prisma } from "@/lib/prisma";
 import { allocateInvoiceNumber } from "@/lib/numbering";
+import { parseDay, requestTimeZone } from "@/lib/dates";
 
 export async function GET() {
   const session = await auth();
@@ -113,7 +114,7 @@ export async function POST(req: Request) {
       organizationId: orgId,
       customerId: body.customerId,
       jobId: body.jobId || null,
-      dueDate: body.dueDate ? new Date(body.dueDate) : null,
+      dueDate: parseDay(body.dueDate, requestTimeZone(req)),
       notes: body.notes || org.defaultNotes,
       subtotal: Math.round(subtotal * 100) / 100,
       taxRate: org.taxRate,

@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { quoteTaxAmount, quoteTotal, normalizeTaxRate } from "@/lib/quotes";
 import { normalizeQuoteLines } from "@/lib/quote-lines";
 import { allocateQuoteNumber } from "@/lib/numbering";
+import { parseDay, requestTimeZone } from "@/lib/dates";
 
 export async function GET() {
   const session = await auth();
@@ -44,7 +45,7 @@ export async function POST(req: Request) {
         status: body.status || "Draft",
         jobName: body.jobName,
         location: body.location || null,
-        proposedDate: body.proposedDate ? new Date(body.proposedDate) : null,
+        proposedDate: parseDay(body.proposedDate, requestTimeZone(req)),
         notes: body.notes || null,
         subtotal,
         taxRate,

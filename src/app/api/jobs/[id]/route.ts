@@ -4,6 +4,7 @@ import { blockedOrganizationResponse } from "@/lib/access-guard";
 import { prisma } from "@/lib/prisma";
 import { validateHourMeterUpdate } from "@/lib/maintenance";
 import { findMachineConflict, rateFor, requestedMachineIds } from "@/lib/job-machines";
+import { parseDay, requestTimeZone } from "@/lib/dates";
 
 const STATUSES = ["Scheduled", "In Progress", "Completed"];
 
@@ -68,8 +69,10 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   if (!STATUSES.includes(status)) status = "Scheduled";
   const reopened = wasCompleted && status !== "Completed";
 
-  const start = body.startDate ? new Date(body.startDate) : null;
-  const end = body.endDate ? new Date(body.endDate) : null;
+  // A day left unchanged keeps the time already on the job.
+  const tz = requestTimeZone(req);
+  const start = parseDay(body.startDate, tz, job.startDate);
+  const end = parseDay(body.endDate, tz, job.endDate);
   if (start && end && end < start) {
     return NextResponse.json({ error: "End date cannot be before the start date." }, { status: 400 });
   }

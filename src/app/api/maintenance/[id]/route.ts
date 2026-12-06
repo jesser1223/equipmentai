@@ -3,6 +3,7 @@ import { auth } from "@/auth";
 import { blockedOrganizationResponse } from "@/lib/access-guard";
 import { prisma } from "@/lib/prisma";
 import { calculateTotalCost, validateHourMeterUpdate } from "@/lib/maintenance";
+import { parseDay, requestTimeZone } from "@/lib/dates";
 
 async function requireOwnedRecord(id: string) {
   const session = await auth();
@@ -51,7 +52,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     const updated = await prisma.maintenanceRecord.update({
       where: { id },
       data: {
-        serviceDate: serviceDate ? new Date(serviceDate) : undefined,
+        serviceDate: serviceDate ? parseDay(serviceDate, requestTimeZone(req), result.record.serviceDate) ?? undefined : undefined,
         hourMeterAtService: hourMeterAtService != null ? Number(hourMeterAtService) : undefined,
         category: category != null ? String(category) : undefined,
         description: description !== undefined ? description || null : undefined,
@@ -61,7 +62,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         totalCost,
         notes: notes !== undefined ? notes || null : undefined,
         nextServiceHours: nextServiceHours != null ? Number(nextServiceHours) : undefined,
-        nextServiceDate: nextServiceDate !== undefined ? (nextServiceDate ? new Date(nextServiceDate) : null) : undefined,
+        nextServiceDate: nextServiceDate !== undefined ? parseDay(nextServiceDate, requestTimeZone(req), result.record.nextServiceDate) : undefined,
       },
       include: { equipment: { select: { id: true, name: true, unitNumber: true } } },
     });

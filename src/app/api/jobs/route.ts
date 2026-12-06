@@ -3,6 +3,7 @@ import { auth } from "@/auth";
 import { blockedOrganizationResponse } from "@/lib/access-guard";
 import { prisma } from "@/lib/prisma";
 import { findMachineConflict, requestedMachineIds } from "@/lib/job-machines";
+import { parseDay, requestTimeZone } from "@/lib/dates";
 
 export async function GET() {
   const session = await auth();
@@ -39,8 +40,9 @@ export async function POST(req: Request) {
   });
   if (!customer) return NextResponse.json({ error: "Customer not found or archived." }, { status: 400 });
 
-  const start = body.startDate ? new Date(body.startDate) : null;
-  const end = body.endDate ? new Date(body.endDate) : null;
+  const tz = requestTimeZone(req);
+  const start = parseDay(body.startDate, tz);
+  const end = parseDay(body.endDate, tz);
   if (start && end && end < start) return NextResponse.json({ error: "End date cannot be before the start date." }, { status: 400 });
 
   // Every machine on the job: the first is the main machine, the rest are extras.

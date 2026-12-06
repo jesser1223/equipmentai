@@ -5,6 +5,7 @@ import { FileText, Pencil, Plus, Trash2 } from "lucide-react";
 import { EmptyState, ErrorState, LoadingRows, PageHeader, StatusBadge } from "@/components/ui/page";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Modal } from "@/components/ui/modal";
+import { localDayInput } from "@/lib/day-input";
 
 export default function InvoicesPage() {
   const [invoices, setInvoices] = useState<any[]>([]);
@@ -66,7 +67,7 @@ export default function InvoicesPage() {
       };
     }));
     setEditNotes(inv.notes || "");
-    setEditDue(inv.dueDate ? new Date(inv.dueDate).toISOString().slice(0, 10) : "");
+    setEditDue(inv.dueDate ? localDayInput(inv.dueDate) : "");
     setEditError("");
   };
 

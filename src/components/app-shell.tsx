@@ -8,6 +8,7 @@ import {
   BarChart3, Calendar, ClipboardList, FileText, LayoutDashboard, LogOut, Menu, Moon, Package, Quote, Receipt,
   Settings, ShieldCheck, Sparkles, Sun, Truck, Users, Wrench, X, type LucideIcon,
 } from "lucide-react";
+import { rememberTimeZone } from "@/lib/day-input";
 
 type NavItem = { href: string; label: string; icon: LucideIcon };
 
@@ -55,6 +56,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setDark(document.documentElement.classList.contains("dark"));
+    rememberTimeZone();
   }, []);
 
   // Trial days left: refreshed on every page change and right after an admin edits a plan.
