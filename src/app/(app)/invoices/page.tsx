@@ -1,7 +1,9 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { FileText, Pencil, Plus, Trash2 } from "lucide-react";
+import { Fragment, useEffect, useState } from "react";
+import { DollarSign, Download, FileText, Mail, Pencil, Plus, Printer, Receipt, Send, Trash2 } from "lucide-react";
+import { RowActions, btn } from "@/components/ui/row-actions";
+import { money, shortDate } from "@/lib/format";
 import { EmptyState, ErrorState, LoadingRows, PageHeader, StatusBadge } from "@/components/ui/page";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Modal } from "@/components/ui/modal";
@@ -253,15 +255,84 @@ export default function InvoicesPage() {
     .filter((i) => i.status !== "Void" && i.status !== "Paid" && i.status !== "Draft")
     .reduce((s, i) => s + Math.max(0, i.total - i.amountPaid), 0);
 
+  const issueInvoice = async (inv: any) => {
+    const res = await fetch(`/api/invoices/${inv.id}/issue`, { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) {
+      setIssueResult({ title: "Could not issue invoice", message: data.error || "Issuance failed.", tone: "error" });
+      return;
+    }
+    if (data.email?.sent) {
+      setIssueResult({ title: "Invoice issued", message: "The invoice was issued and emailed successfully.", tone: "success" });
+    } else if (data.email?.skipped) {
+      setIssueResult({ title: "Invoice issued", message: `Issued. Email skipped: ${data.email.skipped}`, tone: "warning", canEmail: true, invoiceId: inv.id });
+    } else if (data.email?.failed) {
+      setIssueResult({ title: "Invoice issued", message: data.email.failed, tone: "error", canEmail: true, invoiceId: inv.id });
+    } else {
+      setIssueResult({ title: "Invoice issued", message: "The invoice was issued.", tone: "success" });
+    }
+    load();
+  };
+
+  const printInvoice = (inv: any) => {
+    const frame = document.createElement("iframe");
+    Object.assign(frame.style, { position: "fixed", right: "0", bottom: "0", width: "0", height: "0", border: "0" });
+    frame.src = `/print/invoice/${inv.id}`;
+    document.body.appendChild(frame);
+    // The print page calls window.print() itself after the invoice loads.
+    setTimeout(() => frame.remove(), 8000);
+  };
+
+  // Fill the invoice from a job: its customer, every machine on it, and the hours if it was finished.
+  const startFromJob = (jobId: string) => {
+    if (!jobId) return;
+    const job = jobs.find((j) => j.id === jobId);
+    if (job) {
+      setForm({
+        ...form,
+        customerId: job.customerId || "",
+        description: job.title || "",
+      });
+      // Every machine on the job, with its hours if the job was already finished.
+      const ids = [job.equipmentId, ...(job.machines || []).map((m: any) => m.equipmentId)].filter(Boolean) as string[];
+      if (ids.length) {
+        setSelectedEquipment(ids);
+        const hours: Record<string, number> = {};
+        if (job.equipmentId && job.actualHours != null) hours[job.equipmentId] = job.actualHours;
+        for (const m of job.machines || []) if (m.hours != null) hours[m.equipmentId] = m.hours;
+        setEquipmentHours(hours);
+      }
+      setWizardStep(1);
+      setFormError("Enter the actual machine hours for this job before generating the invoice.");
+    }
+    setGenJobId("");
+    setShowForm(true);
+  };
+
   return (
     <div className="space-y-6">
       <PageHeader
         title="Invoices"
         description="Bill completed work, record payments and keep track of who owes you."
         actions={
-          <button onClick={() => setShowForm(true)} className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground hover:opacity-90">
-            <Plus className="h-4 w-4" /> Create invoice
-          </button>
+          <>
+            {jobs.some((j) => !j.invoice) && (
+              <select
+                value={genJobId}
+                onChange={(e) => startFromJob(e.target.value)}
+                aria-label="Bill a job"
+                className="rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium"
+              >
+                <option value="">Bill a job…</option>
+                {jobs.filter((j) => !j.invoice).map((j) => (
+                  <option key={j.id} value={j.id}>{j.title} – {j.customer?.name}</option>
+                ))}
+              </select>
+            )}
+            <button onClick={() => setShowForm(true)} className={btn.pagePrimary}>
+              <Plus className="h-4 w-4" /> Create invoice
+            </button>
+          </>
         }
       />
 
@@ -278,45 +349,6 @@ export default function InvoicesPage() {
           <p className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">Drafts to review</p>
           <p className="mt-1 text-xl font-bold tabular-nums">{invoices.filter((i) => i.status === "Draft").length}</p>
         </div>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-4">
-        <span className="text-sm text-muted-foreground">Start from a job:</span>
-        <select value={genJobId} onChange={(e) => setGenJobId(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm sm:flex-none">
-          <option value="">Select job</option>
-          {jobs.filter((j) => !j.invoice).map((j) => (
-            <option key={j.id} value={j.id}>{j.title} – {j.customer?.name}</option>
-          ))}
-        </select>
-        <button
-          onClick={() => {
-            if (!genJobId) return;
-            const job = jobs.find((j) => j.id === genJobId);
-            if (job) {
-              setForm({
-                ...form,
-                customerId: job.customerId || "",
-                description: job.title || "",
-              });
-              // Every machine on the job, with its hours if the job was already finished.
-              const ids = [job.equipmentId, ...(job.machines || []).map((m: any) => m.equipmentId)].filter(Boolean) as string[];
-              if (ids.length) {
-                setSelectedEquipment(ids);
-                const hours: Record<string, number> = {};
-                if (job.equipmentId && job.actualHours != null) hours[job.equipmentId] = job.actualHours;
-                for (const m of job.machines || []) if (m.hours != null) hours[m.equipmentId] = m.hours;
-                setEquipmentHours(hours);
-              }
-              setWizardStep(1);
-              setFormError("Enter the actual machine hours for this job before generating the invoice.");
-            }
-            setShowForm(true);
-          }}
-          disabled={!genJobId}
-          className="rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground disabled:opacity-50"
-        >
-          Generate Invoice
-        </button>
       </div>
 
       {showForm && (
@@ -471,108 +503,45 @@ export default function InvoicesPage() {
             onAction={() => setShowForm(true)}
           />
         ) : (
-          <table className="w-full min-w-[760px] text-sm">
+          <table className="w-full text-sm sm:min-w-[760px]">
             <thead className="border-b border-border text-left text-xs uppercase text-muted-foreground">
               <tr>
-                <th className="px-4 py-3">Number</th>
+                <th className="hidden sm:table-cell px-4 py-3">Number</th>
                 <th className="px-4 py-3">Customer</th>
-                <th className="px-4 py-3">Total</th>
-                <th className="px-4 py-3">Paid</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3"></th>
+                <th className="hidden sm:table-cell px-4 py-3">Due</th>
+                <th className="hidden sm:table-cell px-4 py-3">Status</th>
+                <th className="hidden sm:table-cell px-4 py-3 text-right">Total</th>
+                <th className="px-4 py-3 text-right">Balance</th>
+                <th className="px-4 py-3"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {invoices.map((inv) => (
-                <>
-                <tr key={inv.id} className="hover:bg-foreground/5">
-                  <td className="px-4 py-3 font-medium">{inv.number}</td>
-                  <td className="px-4 py-3">{inv.customer?.name}</td>
-                  <td className="px-4 py-3">${inv.total.toFixed(2)}</td>
-                  <td className="px-4 py-3">${inv.amountPaid.toFixed(2)}</td>
-                  <td className="px-4 py-3"><StatusBadge status={inv.status} /></td>
-                  <td className="px-4 py-3 text-right space-x-3">
-                    <button
-                      onClick={() => {
-                        const frame = document.createElement("iframe");
-                        frame.style.position = "fixed";
-                        frame.style.right = "0";
-                        frame.style.bottom = "0";
-                        frame.style.width = "0";
-                        frame.style.height = "0";
-                        frame.style.border = "0";
-                        frame.src = `/print/invoice/${inv.id}`;
-                        document.body.appendChild(frame);
-                        // The print page calls window.print() itself after the invoice loads
-                        setTimeout(() => frame.remove(), 8000);
-                      }}
-                      className="text-xs text-accent hover:underline"
-                    >
-                      Print
-                    </button>
-                    <a
-                      href={`/api/invoices/${inv.id}/pdf`}
-                      className="text-xs text-accent hover:underline"
-                    >
-                      Download PDF
-                    </a>
-                    {inv.status === "Draft" && (
-                      <button
-                        onClick={async () => {
-                          const res = await fetch(`/api/invoices/${inv.id}/issue`, { method: "POST" });
-                          const data = await res.json();
-                          if (!res.ok) {
-                            setIssueResult({ title: "Could not issue invoice", message: data.error || "Issuance failed.", tone: "error" });
-                            return;
-                          }
-                          if (data.email?.sent) {
-                            setIssueResult({ title: "Invoice issued", message: "The invoice was issued and emailed successfully.", tone: "success" });
-                          } else if (data.email?.skipped) {
-                            setIssueResult({ title: "Invoice issued", message: `Issued. Email skipped: ${data.email.skipped}`, tone: "warning", canEmail: true, invoiceId: inv.id });
-                          } else if (data.email?.failed) {
-                            setIssueResult({ title: "Invoice issued", message: data.email.failed, tone: "error", canEmail: true, invoiceId: inv.id });
-                          } else {
-                            setIssueResult({ title: "Invoice issued", message: "The invoice was issued.", tone: "success" });
-                          }
-                          load();
-                        }}
-                        className="text-xs text-accent hover:underline"
-                      >
-                        Issue
-                      </button>
-                    )}
-                    <button
-                      onClick={() => {
-                        setEmailTarget(inv);
-                        setEmailTo(inv.customer?.email || "");
-                        setEmailSubject(`Invoice ${inv.number} from ${inv.organization?.name || "EquipmentAI"}`);
-                        setEmailError("");
-                      }}
-                      className="text-xs text-accent hover:underline"
-                    >
-                      Email
-                    </button>
-                    {inv.status !== "Void" && (
-                      <button
-                        onClick={() => openEdit(inv)}
-                        className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5"
-                      >
-                        <Pencil className="mr-1 inline h-3.5 w-3.5" /> Edit
-                      </button>
-                    )}
-                    {inv.status !== "Paid" && inv.status !== "Void" && (
-                      <button onClick={() => { setPayTarget(inv); setPayAmount(""); }} className="text-xs text-accent">Record payment</button>
-                    )}
-                    {inv.payments?.length > 0 && (
-                      <button
-                        onClick={() => setHistoryTarget(historyTarget?.id === inv.id ? null : inv)}
-                        className="rounded-lg border border-accent/40 px-3 py-1.5 text-xs text-accent hover:bg-accent/10"
-                        aria-expanded={historyTarget?.id === inv.id}
-                      >
-                        {historyTarget?.id === inv.id ? "Hide payments ▴" : "Payments ▾"}
-                      </button>
-                    )}
-                    <button onClick={() => setToDelete(inv)} className="text-muted-foreground hover:text-danger" aria-label={`Delete ${inv.number}`}><Trash2 className="h-4 w-4" /></button>
+                <Fragment key={inv.id}>
+                <tr className="hover:bg-foreground/[0.03]">
+                  <td className="hidden sm:table-cell px-4 py-3 text-muted">{inv.number}</td>
+                  <td className="px-4 py-3 font-medium">{inv.customer?.name}<div className="mt-0.5 flex items-center gap-2 text-xs font-normal text-muted-foreground sm:hidden"><StatusBadge status={inv.status} /><span className="whitespace-nowrap">{inv.number}</span></div></td>
+                  <td className={`hidden sm:table-cell px-4 py-3 ${inv.status === "Overdue" ? "text-danger" : "text-muted"}`}>{shortDate(inv.dueDate, false) || "—"}</td>
+                  <td className="hidden sm:table-cell px-4 py-3"><StatusBadge status={inv.status} /></td>
+                  <td className="hidden sm:table-cell px-4 py-3 text-right">{money(inv.total)}</td>
+                  <td className="px-4 py-3 text-right font-medium">{inv.status === "Void" ? "—" : money(Math.max(0, inv.total - inv.amountPaid))}</td>
+                  <td className="px-4 py-3">
+                    <RowActions
+                      primary={
+                        inv.status === "Draft" ? <button onClick={() => issueInvoice(inv)} className={btn.primary}><Send className="h-3.5 w-3.5" /> Issue</button>
+                        : inv.status !== "Paid" && inv.status !== "Void" ? <button onClick={() => { setPayTarget(inv); setPayAmount(""); }} className={btn.secondary}><DollarSign className="h-3.5 w-3.5" /> Record payment</button>
+                        : null
+                      }
+                      items={[
+                        { label: "Edit invoice", icon: Pencil, onClick: () => openEdit(inv), hidden: inv.status === "Void" },
+                        { label: "Email to customer", icon: Mail, onClick: () => { setEmailTarget(inv); setEmailTo(inv.customer?.email || ""); setEmailSubject(`Invoice ${inv.number} from ${inv.organization?.name || "EquipmentAI"}`); setEmailError(""); } },
+                        { label: "Print", icon: Printer, onClick: () => printInvoice(inv) },
+                        { label: "Download PDF", icon: Download, href: `/api/invoices/${inv.id}/pdf`, external: true },
+                        { label: "Record payment", icon: DollarSign, onClick: () => { setPayTarget(inv); setPayAmount(""); }, hidden: inv.status !== "Draft" },
+                        { label: historyTarget?.id === inv.id ? "Hide payments" : `Payments (${inv.payments?.length || 0})`, icon: Receipt, onClick: () => setHistoryTarget(historyTarget?.id === inv.id ? null : inv), hidden: !inv.payments?.length },
+                        { label: "Delete invoice", icon: Trash2, onClick: () => setToDelete(inv), danger: true },
+                      ]}
+                    />
                   </td>
                 </tr>
                 {historyTarget?.id === inv.id && (
@@ -615,7 +584,7 @@ export default function InvoicesPage() {
                     </td>
                   </tr>
                 )}
-                </>
+                </Fragment>
               ))}
             </tbody>
           </table>

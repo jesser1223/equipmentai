@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { CalendarPlus } from "lucide-react";
+import { timeOfDay } from "@/lib/format";
 import { Panel } from "@/components/ui/page";
 
 export function SchedulePreview() {
@@ -53,7 +54,7 @@ export function SchedulePreview() {
                     <div className="truncate text-sm font-medium">{job.title}</div>
                     <div className="truncate text-xs text-muted-foreground">
                       {job.customer?.name || "No customer"}
-                      {d ? ` · ${d.toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit" })}` : ""}
+                      {timeOfDay(d) ? ` · ${timeOfDay(d)}` : ""}
                       {job.equipment?.name ? ` · ${job.equipment.name}` : ""}
                     </div>
                   </div>

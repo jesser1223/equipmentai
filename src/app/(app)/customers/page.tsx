@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Pencil, Plus, Search, Trash2, Users, X } from "lucide-react";
+import { Archive, ArchiveRestore, History, Pencil, Plus, Search, Trash2, Users, X } from "lucide-react";
+import { RowActions, btn } from "@/components/ui/row-actions";
 import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader } from "@/components/ui/page";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Modal } from "@/components/ui/modal";
@@ -175,12 +176,12 @@ export default function CustomersPage() {
             <div className="p-8 text-center text-sm text-muted-foreground">No customers match your search.</div>
           )
         ) : (
-          <table className="w-full min-w-[640px] text-sm">
+          <table className="w-full text-sm sm:min-w-[640px]">
             <thead className="border-b border-border text-left text-xs uppercase text-muted-foreground">
               <tr>
                 <th className="px-4 py-3">Customer</th>
-                <th className="px-4 py-3">Contact</th>
-                <th className="px-4 py-3">Records</th>
+                <th className="hidden sm:table-cell px-4 py-3">Contact</th>
+                <th className="hidden sm:table-cell px-4 py-3">Records</th>
                 <th className="px-4 py-3"></th>
               </tr>
             </thead>
@@ -189,23 +190,31 @@ export default function CustomersPage() {
                 <tr key={customer.id}>
                   <td className="px-4 py-3">
                     <div className="font-medium">{customer.name}</div>
-                    <div className="text-xs text-muted-foreground">{customer.company || "No company"}{customer.archivedAt ? " · Archived" : ""}</div>
+                    {(customer.company || customer.archivedAt) && (
+                      <div className="text-xs text-muted-foreground">{[customer.company, customer.archivedAt ? "Archived" : ""].filter(Boolean).join(" · ")}</div>
+                    )}
                   </td>
-                  <td className="px-4 py-3 text-xs text-muted-foreground">
-                    {customer.email || "No email"}<br />{customer.phone || "No phone"}
+                  <td className="hidden sm:table-cell px-4 py-3 text-sm">
+                    {customer.email ? <div className="text-muted">{customer.email}</div> : null}
+                    {customer.phone ? <div className="text-xs text-muted-foreground">{customer.phone}</div> : null}
+                    {!customer.email && !customer.phone && <span className="text-muted-foreground">—</span>}
                   </td>
-                  <td className="px-4 py-3 text-xs text-muted-foreground">
-                    {customer._count?.quotes || 0} quotes · {customer._count?.jobs || 0} jobs · {customer._count?.invoices || 0} invoices
+                  <td className="hidden sm:table-cell px-4 py-3 text-xs text-muted-foreground">
+                    {[["quote", customer._count?.quotes], ["job", customer._count?.jobs], ["invoice", customer._count?.invoices]]
+                      .filter(([, n]) => n)
+                      .map(([word, n]) => `${n} ${word}${n === 1 ? "" : "s"}`)
+                      .join(" · ") || "No work yet"}
                   </td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="flex justify-end gap-2">
-                      <button onClick={() => openHistory(customer.id)} className="text-xs text-accent">History</button>
-                      <button onClick={() => { setEditing(customer); setForm({ name: customer.name || "", company: customer.company || "", email: customer.email || "", phone: customer.phone || "", address: customer.address || "", notes: customer.notes || "" }); window.scrollTo({ top: 0, behavior: "smooth" }); }} className="text-muted-foreground hover:text-foreground" aria-label={`Edit ${customer.name}`}><Pencil className="h-4 w-4" /></button>
-                      <button onClick={() => archive(customer, !customer.archivedAt)} className="text-xs text-muted-foreground">{customer.archivedAt ? "Restore" : "Archive"}</button>
-                      {!customer.archivedAt && (
-                        <button onClick={() => { setError(""); setToDelete(customer); }} className="text-muted-foreground hover:text-danger" aria-label={`Delete ${customer.name}`}><Trash2 className="h-4 w-4" /></button>
-                      )}
-                    </div>
+                  <td className="px-4 py-3">
+                    <RowActions
+                      label={`More actions for ${customer.name}`}
+                      primary={<button onClick={() => openHistory(customer.id)} className={btn.secondary}><History className="h-3.5 w-3.5" /> History</button>}
+                      items={[
+                        { label: "Edit details", icon: Pencil, onClick: () => { setEditing(customer); setForm({ name: customer.name || "", company: customer.company || "", email: customer.email || "", phone: customer.phone || "", address: customer.address || "", notes: customer.notes || "" }); window.scrollTo({ top: 0, behavior: "smooth" }); } },
+                        { label: customer.archivedAt ? "Restore customer" : "Archive customer", icon: customer.archivedAt ? ArchiveRestore : Archive, onClick: () => archive(customer, !customer.archivedAt) },
+                        { label: "Delete customer", icon: Trash2, onClick: () => { setError(""); setToDelete(customer); }, danger: true, hidden: !!customer.archivedAt },
+                      ]}
+                    />
                   </td>
                 </tr>
               ))}

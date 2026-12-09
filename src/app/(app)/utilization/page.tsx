@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { localDayInput } from "@/lib/day-input";
+import { PageHeader } from "@/components/ui/page";
+import { btn } from "@/components/ui/row-actions";
 
 const presets = [
   { id: "today", label: "Today" },
@@ -92,29 +94,35 @@ export default function UtilizationPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-semibold">Equipment Utilization</h1>
-        <p className="text-sm text-muted-foreground">Machine hours include equipment hours plus attachment hours used on that machine. Attachments are listed under the equipment.</p>
-      </div>
+      <PageHeader title="Utilization" description="Hours each machine worked, including the attachments used on it." />
 
-      <div className="rounded-xl border border-border bg-card p-4 space-y-3">
-        <div className="flex flex-wrap gap-2">
+      <div className="space-y-3 rounded-xl border border-border bg-card p-4">
+        <div role="tablist" aria-label="Date range" className="flex flex-wrap gap-1">
           {presets.map((p) => (
-            <button key={p.id} onClick={() => applyPreset(p.id)} className={`rounded-full px-3 py-1 text-xs ${preset === p.id ? "bg-accent text-accent-foreground" : "border border-border"}`}>
+            <button
+              key={p.id}
+              role="tab"
+              aria-selected={preset === p.id}
+              onClick={() => applyPreset(p.id)}
+              className={`rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${preset === p.id ? "bg-foreground/[0.08] text-foreground" : "text-muted hover:text-foreground"}`}
+            >
               {p.label}
             </button>
           ))}
         </div>
-        <div className="flex flex-wrap gap-2">
-          <input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPreset(""); }} className="rounded border border-border bg-background px-3 py-2 text-sm" />
-          <input type="date" value={to} onChange={(e) => { setTo(e.target.value); setPreset(""); }} className="rounded border border-border bg-background px-3 py-2 text-sm" />
-          <select value={equipmentId} onChange={(e) => setEquipmentId(e.target.value)} className="rounded border border-border bg-background px-3 py-2 text-sm">
-            <option value="">All equipment</option>
+        <div className="flex flex-wrap items-center gap-2 border-t border-border pt-3">
+          <input type="date" aria-label="From" value={from} onChange={(e) => { setFrom(e.target.value); setPreset(""); }} className="rounded-lg border border-border bg-background px-3 py-2 text-sm" />
+          <span className="text-sm text-muted-foreground">to</span>
+          <input type="date" aria-label="To" value={to} onChange={(e) => { setTo(e.target.value); setPreset(""); }} className="rounded-lg border border-border bg-background px-3 py-2 text-sm" />
+          <select aria-label="Machine" value={equipmentId} onChange={(e) => setEquipmentId(e.target.value)} className="rounded-lg border border-border bg-background px-3 py-2 text-sm">
+            <option value="">All machines</option>
             {equipmentList.map((eq) => <option key={eq.id} value={eq.id}>{eq.name} ({eq.unitNumber})</option>)}
           </select>
-          <input placeholder="Search name…" value={search} onChange={(e) => setSearch(e.target.value)} className="rounded border border-border bg-background px-3 py-2 text-sm" />
-          <button onClick={load} className="rounded bg-accent px-4 py-2 text-sm text-accent-foreground">Apply</button>
-          <button onClick={reset} className="rounded border border-border px-3 py-2 text-sm">Reset</button>
+          <input aria-label="Search" placeholder="Search name…" value={search} onChange={(e) => setSearch(e.target.value)} className="min-w-0 flex-1 rounded-lg border border-border bg-background px-3 py-2 text-sm sm:max-w-[220px]" />
+          <div className="ml-auto flex gap-2">
+            <button onClick={reset} className={btn.pageSecondary}>Reset</button>
+            <button onClick={load} className={btn.pagePrimary}>Apply</button>
+          </div>
         </div>
       </div>
 

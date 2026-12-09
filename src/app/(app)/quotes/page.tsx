@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Pencil, Plus, Quote as QuoteIcon, Trash2 } from "lucide-react";
+import { CalendarPlus, Check, Mail, Pencil, Plus, Printer, Quote as QuoteIcon, Send, Trash2, X } from "lucide-react";
+import { RowActions, btn } from "@/components/ui/row-actions";
+import { money } from "@/lib/format";
 import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader, toneOf, StatusBadge } from "@/components/ui/page";
 import { Modal } from "@/components/ui/modal";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -146,58 +148,42 @@ export default function QuotesPage() {
             onAction={() => setOpen(true)}
           />
         ) : (
-          <table className="w-full min-w-[760px] text-sm">
+          <table className="w-full text-sm sm:min-w-[760px]">
             <thead className="border-b border-border text-left text-xs uppercase text-muted-foreground">
               <tr>
-                <th className="px-4 py-3">Number</th>
+                <th className="hidden sm:table-cell px-4 py-3">Number</th>
                 <th className="px-4 py-3">Customer</th>
-                <th className="px-4 py-3">Job</th>
-                <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Total</th>
+                <th className="hidden sm:table-cell px-4 py-3">Job</th>
+                <th className="hidden sm:table-cell px-4 py-3">Status</th>
+                <th className="px-4 py-3 text-right">Total</th>
+                <th className="px-4 py-3"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
               {quotes.map((q) => (
-                <tr key={q.id} className="hover:bg-foreground/5">
-                  <td className="px-4 py-3 font-medium">{q.number}</td>
-                  <td className="px-4 py-3">{q.customer?.name}</td>
-                  <td className="px-4 py-3">{q.jobName}</td>
-                  <td className="px-4 py-3"><StatusBadge status={q.status} /></td>
-                  <td className="px-4 py-3">${q.total.toFixed(2)}</td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="flex items-center justify-end gap-2">
-                      {q.status === "Draft" && <button onClick={() => setStatus(q, "Sent")} className="text-xs text-accent">Mark sent</button>}
-                      {q.status === "Sent" && (
-                        <>
-                          <button onClick={() => setStatus(q, "Accepted")} className="text-xs text-accent">Accept</button>
-                          <button onClick={() => setStatus(q, "Declined")} className="text-xs text-muted-foreground">Decline</button>
-                        </>
-                      )}
-                      {q.status === "Accepted" && !q.job && (
-                        <button onClick={() => openConvert(q)} className="rounded-lg bg-accent px-3 py-1.5 text-xs text-accent-foreground">Convert to job</button>
-                      )}
-                      {q.job && <span className="text-xs text-muted-foreground">Job {q.job.status}</span>}
-                      {!q.job && (
-                        <button onClick={() => setEditTarget(q)} className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5">
-                          <Pencil className="mr-1 inline h-3.5 w-3.5" /> Edit
-                        </button>
-                      )}
-                      <button
-                        onClick={() => {
-                          setEmailTarget(q);
-                          setEmailTo(q.customer?.email || "");
-                        }}
-                        className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5"
-                      >
-                        Email Quote
-                      </button>
-                      <button onClick={() => printQuote(q)} className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5">
-                        Print Quote
-                      </button>
-                      <button onClick={() => setToDelete(q)} className="text-muted-foreground hover:text-danger">
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
+                <tr key={q.id} className="hover:bg-foreground/[0.03]">
+                  <td className="hidden sm:table-cell px-4 py-3 text-muted">{q.number}</td>
+                  <td className="px-4 py-3 font-medium">{q.customer?.name}<div className="mt-0.5 flex items-center gap-2 text-xs font-normal text-muted-foreground sm:hidden"><StatusBadge status={q.status} /><span className="truncate">{q.jobName}</span></div></td>
+                  <td className="hidden sm:table-cell px-4 py-3 text-muted">{q.jobName}</td>
+                  <td className="hidden sm:table-cell px-4 py-3"><StatusBadge status={q.status} /></td>
+                  <td className="px-4 py-3 text-right font-medium">{money(q.total)}</td>
+                  <td className="px-4 py-3">
+                    <RowActions
+                      primary={
+                        q.status === "Draft" ? <button onClick={() => setStatus(q, "Sent")} className={btn.secondary}><Send className="h-3.5 w-3.5" /> Mark sent</button>
+                        : q.status === "Sent" ? <button onClick={() => setStatus(q, "Accepted")} className={btn.secondary}><Check className="h-3.5 w-3.5" /> Mark accepted</button>
+                        : q.status === "Accepted" && !q.job ? <button onClick={() => openConvert(q)} className={btn.primary}><CalendarPlus className="h-3.5 w-3.5" /> Convert to job</button>
+                        : q.job ? <span className="text-xs text-muted-foreground">Job {String(q.job.status).toLowerCase()}</span>
+                        : null
+                      }
+                      items={[
+                        { label: "Edit quote", icon: Pencil, onClick: () => setEditTarget(q), hidden: !!q.job },
+                        { label: "Email to customer", icon: Mail, onClick: () => { setEmailTarget(q); setEmailTo(q.customer?.email || ""); } },
+                        { label: "Print", icon: Printer, onClick: () => printQuote(q) },
+                        { label: "Mark declined", icon: X, onClick: () => setStatus(q, "Declined"), hidden: q.status !== "Sent" },
+                        { label: "Delete quote", icon: Trash2, onClick: () => setToDelete(q), danger: true },
+                      ]}
+                    />
                   </td>
                 </tr>
               ))}

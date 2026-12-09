@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 import { Package, Plus, Search, Pencil, Trash2 } from "lucide-react";
+import { RowActions } from "@/components/ui/row-actions";
+import { money } from "@/lib/format";
 import { EmptyState, ErrorState, LoadingRows, PageHeader } from "@/components/ui/page";
 import { Modal } from "@/components/ui/modal";
 
@@ -148,17 +150,18 @@ export default function SuppliesPage() {
                   <td className="px-4 py-3 font-medium">{s.name}</td>
                   <td className="px-4 py-3">{s.category || "—"}</td>
                   <td className="px-4 py-3">{s.unit}</td>
-                  <td className="px-4 py-3">${s.costPrice.toFixed(2)}</td>
-                  <td className="px-4 py-3">{s.markupPercent}%</td>
-                  <td className="px-4 py-3">${s.customerPrice.toFixed(2)}</td>
-                  <td className="px-4 py-3">{s.active ? "Active" : "Inactive"}</td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="flex items-center justify-end gap-2">
-                      <button onClick={() => openEdit(s)} className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5">
-                        <Pencil className="mr-1 inline h-3.5 w-3.5" /> Edit
-                      </button>
-                      {s.active && <button onClick={() => deactivate(s)} className="text-muted-foreground hover:text-danger" aria-label={`Delete ${s.name}`}><Trash2 className="h-4 w-4" /></button>}
-                    </div>
+                  <td className="px-4 py-3 text-muted">{money(s.costPrice)}</td>
+                  <td className="px-4 py-3 text-muted">{s.markupPercent}%</td>
+                  <td className="px-4 py-3 font-medium">{money(s.customerPrice)}</td>
+                  <td className={`px-4 py-3 text-xs ${s.active ? "text-success" : "text-muted-foreground"}`}>{s.active ? "Active" : "Inactive"}</td>
+                  <td className="px-4 py-3">
+                    <RowActions
+                      label={`More actions for ${s.name}`}
+                      items={[
+                        { label: "Edit supply", icon: Pencil, onClick: () => openEdit(s) },
+                        { label: "Remove supply", icon: Trash2, onClick: () => deactivate(s), danger: true, hidden: !s.active },
+                      ]}
+                    />
                   </td>
                 </tr>
               ))}

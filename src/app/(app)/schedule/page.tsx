@@ -3,8 +3,10 @@
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Calendar as CalendarIcon } from "lucide-react";
-import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader } from "@/components/ui/page";
-import { Pencil, Plus, Trash2, CheckCircle } from "lucide-react";
+import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader, StatusBadge } from "@/components/ui/page";
+import { RowActions, btn } from "@/components/ui/row-actions";
+import { dateRange } from "@/lib/format";
+import { Pencil, Plus, Trash2, CheckCircle, FileText, MapPin, Truck } from "lucide-react";
 import { calculateJobCharges } from "@/lib/job-billing";
 import { machinesOf } from "@/lib/job-machines";
 import { Modal } from "@/components/ui/modal";
@@ -237,9 +239,47 @@ export default function SchedulePage() {
     }
   };
   const filtered = jobs.filter((j) => filterStatus === "all" || j.status === filterStatus);
-  const upcoming = jobs.filter((j) => j.status === "Scheduled").length;
-  const active = jobs.filter((j) => j.status === "In Progress").length;
-  const completed = jobs.filter((j) => j.status === "Completed").length;
+  const tabs = [
+    { id: "all", label: "All", count: jobs.length },
+    { id: "Scheduled", label: "Scheduled", count: jobs.filter((j) => j.status === "Scheduled").length },
+    { id: "In Progress", label: "In progress", count: jobs.filter((j) => j.status === "In Progress").length },
+    { id: "Completed", label: "Completed", count: jobs.filter((j) => j.status === "Completed").length },
+  ];
+
+  const openFinish = (j: any) => {
+    setCompleteError("");
+    // Attachments of every machine on the job.
+    const ids = machinesOf(j).map((m) => m.equipmentId);
+    const atts = equipment.filter((e: any) => ids.includes(e.id)).flatMap((e: any) => e.attachments || []).map((a: any) => ({
+      id: a.id,
+      name: a.name,
+      rate: a.rate || 0,
+      hours: "",
+      used: false,
+    }));
+    setCompleteForm({
+      actualHours: "",
+      actualAttachmentHours: "",
+      drivingHours: "",
+      fuelLiters: "",
+      fuelCost: "",
+      completionNotes: "",
+      machineHours: {},
+      attachments: atts,
+    });
+    setToComplete(j);
+  };
+
+  const draftInvoice = async (j: any) => {
+    const res = await fetch(`/api/jobs/${j.id}/invoice-draft`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      router.push("/invoices");
+    } else {
+      setNotice({ message: data.error || "Could not create the invoice draft.", tone: "error" });
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -247,128 +287,104 @@ export default function SchedulePage() {
         title="Schedule"
         description="Book jobs, assign machines, and mark work complete to bill it."
         actions={
-          <button onClick={openCreate} className="flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-medium text-accent-foreground hover:opacity-90">
+          <button onClick={openCreate} className={btn.pagePrimary}>
             <Plus className="h-4 w-4" /> Schedule a job
           </button>
         }
       />
       {notice && <Notice message={notice.message} tone={notice.tone} onClose={() => setNotice(null)} />}
 
-      <section>
-        <h2 className="mb-3 text-sm font-semibold text-muted-foreground">Schedule Overview</h2>
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-          <div className="rounded-xl border border-border bg-card p-4"><div className="text-2xl font-semibold">{upcoming}</div><div className="text-xs text-muted-foreground">Upcoming</div></div>
-          <div className="rounded-xl border border-border bg-card p-4"><div className="text-2xl font-semibold">{active}</div><div className="text-xs text-muted-foreground">Active</div></div>
-          <div className="rounded-xl border border-border bg-card p-4"><div className="text-2xl font-semibold">{completed}</div><div className="text-xs text-muted-foreground">Completed</div></div>
+      {jobs.length > 0 && (
+        <div role="tablist" aria-label="Filter jobs by status" className="flex flex-wrap gap-1 rounded-xl border border-border bg-card p-1 sm:inline-flex">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              role="tab"
+              aria-selected={filterStatus === t.id}
+              onClick={() => setFilterStatus(t.id)}
+              className={`flex items-center gap-2 rounded-lg px-3 py-1.5 text-sm font-medium transition-colors ${
+                filterStatus === t.id ? "bg-foreground/[0.08] text-foreground" : "text-muted hover:text-foreground"
+              }`}
+            >
+              {t.label}
+              <span className={`rounded-full px-1.5 text-xs tabular-nums ${filterStatus === t.id ? "bg-accent/20 text-accent" : "bg-foreground/[0.06] text-muted-foreground"}`}>{t.count}</span>
+            </button>
+          ))}
         </div>
-      </section>
+      )}
 
-      <section>
-        <h2 className="mb-3 text-sm font-semibold text-muted-foreground">Filters</h2>
-        <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)} className="rounded-lg border border-border bg-card px-3 py-2 text-sm">
-          <option value="all">All statuses</option>
-          <option value="Scheduled">Scheduled</option>
-          <option value="In Progress">In Progress</option>
-          <option value="Completed">Completed</option>
-        </select>
-      </section>
-
-      <section>
-        <h2 className="mb-3 text-sm font-semibold text-muted-foreground">Scheduled Jobs</h2>
+      <div className="overflow-hidden rounded-xl border border-border bg-card">
         {loading ? (
-          <div className="rounded-xl border border-border bg-card"><LoadingRows /></div>
+          <LoadingRows />
         ) : loadError ? (
-          <div className="rounded-xl border border-border bg-card"><ErrorState message="We couldn't load your jobs." onRetry={load} /></div>
+          <ErrorState message="We couldn't load your jobs." onRetry={load} />
         ) : jobs.length === 0 ? (
-          <div className="rounded-xl border border-border bg-card">
-            <EmptyState
-              icon={CalendarIcon}
-              title="No jobs scheduled yet"
-              description={customers.length ? "Book your first job, or ask the AI assistant: “Book Smith tomorrow at 7 with the excavator”." : "Add a customer first, then book jobs for them."}
-              action={customers.length ? "Schedule a job" : "Add a customer"}
-              href={customers.length ? undefined : "/customers"}
-              onAction={customers.length ? openCreate : undefined}
-            />
-          </div>
+          <EmptyState
+            icon={CalendarIcon}
+            title="No jobs scheduled yet"
+            description={customers.length ? "Book your first job, or ask the AI assistant: “Book Smith tomorrow at 7 with the excavator”." : "Add a customer first, then book jobs for them."}
+            action={customers.length ? "Schedule a job" : "Add a customer"}
+            href={customers.length ? undefined : "/customers"}
+            onAction={customers.length ? openCreate : undefined}
+          />
         ) : filtered.length === 0 ? (
-          <div className="rounded-xl border border-border bg-card p-6 text-sm text-muted-foreground">No jobs match the filter.</div>
+          <div className="p-8 text-center text-sm text-muted-foreground">No {filterStatus.toLowerCase()} jobs.</div>
         ) : (
-          <div className="space-y-2">
-            {filtered.map((j) => (
-              <div key={j.id} className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4 sm:flex-row sm:items-start sm:justify-between">
-                <div className="min-w-0">
-                  <div className="font-medium">{j.title}</div>
-                  <div className="text-sm text-muted-foreground">{j.customer?.name || "No customer"} · {j.location || "No job-site address"}</div>
-                  <div className="text-xs text-muted-foreground">
-                    {j.startDate ? new Date(j.startDate).toLocaleDateString("en-CA", { weekday: "short", month: "short", day: "numeric" }) + (new Date(j.startDate).getHours() || new Date(j.startDate).getMinutes() ? ` at ${new Date(j.startDate).toLocaleTimeString("en-CA", { hour: "numeric", minute: "2-digit" })}` : "") : "Unscheduled"}
-                    {j.endDate ? ` – ${new Date(j.endDate).toLocaleDateString()}` : ""}
-                    {" · "}{j.status}
-                    {machinesOf(j).length ? ` · ${machinesOf(j).map((m) => m.name).join(", ")}` : ""}
+          <ul className="divide-y divide-border">
+            {filtered.map((j) => {
+              const start = j.startDate ? new Date(j.startDate) : null;
+              const machines = machinesOf(j);
+              return (
+                <li key={j.id} className="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:gap-4 sm:px-5">
+                  <div className="flex min-w-0 flex-1 items-start gap-4">
+                    <div className="flex h-12 w-12 shrink-0 flex-col items-center justify-center rounded-lg border border-border bg-background leading-none" aria-hidden>
+                      {start ? (
+                        <>
+                          <span className="text-[10px] font-semibold uppercase tracking-wide text-accent">{start.toLocaleDateString("en-CA", { month: "short" }).replace(".", "")}</span>
+                          <span className="mt-1 text-lg font-semibold tabular-nums">{start.getDate()}</span>
+                        </>
+                      ) : (
+                        <span className="text-[10px] text-muted-foreground">TBD</span>
+                      )}
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{j.title}</span>
+                        <StatusBadge status={j.status} />
+                        {j.invoice && <span className="text-xs text-success">Invoice {j.invoice.number}</span>}
+                      </div>
+                      <div className="mt-0.5 truncate text-sm text-muted">
+                        {j.customer?.name || "No customer"}
+                        <span className="text-muted-foreground"> · {dateRange(j.startDate, j.endDate)}</span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                        {machines.length > 0 ? (
+                          <span className="inline-flex items-center gap-1"><Truck className="h-3.5 w-3.5" />{machines.map((m) => m.name).join(", ")}</span>
+                        ) : (
+                          <span className="text-warning">No machine assigned</span>
+                        )}
+                        {j.location && <span className="inline-flex min-w-0 items-center gap-1"><MapPin className="h-3.5 w-3.5 shrink-0" /><span className="truncate">{j.location}</span></span>}
+                      </div>
+                    </div>
                   </div>
-                </div>
-                <div className="flex shrink-0 flex-wrap items-center gap-2">
-                  {j.invoice && (
-                    <span className="rounded-full bg-success/10 px-2.5 py-1 text-xs text-success">Invoice {j.invoice.number}</span>
-                  )}
-                  {j.status !== "Completed" && (
-                    <button
-                      onClick={() => {
-                        setCompleteError("");
-                        // Attachments of every machine on the job.
-                        const ids = machinesOf(j).map((m) => m.equipmentId);
-                        const atts = equipment.filter((e: any) => ids.includes(e.id)).flatMap((e: any) => e.attachments || []).map((a: any) => ({
-                          id: a.id,
-                          name: a.name,
-                          rate: a.rate || 0,
-                          hours: "",
-                          used: false,
-                        }));
-                        setCompleteForm({
-                          actualHours: "",
-                          actualAttachmentHours: "",
-                          drivingHours: "",
-                          fuelLiters: "",
-                          fuelCost: "",
-                          completionNotes: "",
-                          machineHours: {},
-                          attachments: atts,
-                        });
-                        setToComplete(j);
-                      }}
-                      className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5"
-                    >
-                      <CheckCircle className="mr-1 inline h-3.5 w-3.5" /> Finish job
-                    </button>
-                  )}
-                  {j.status === "Completed" && !j.invoice && (
-                    <button
-                      onClick={async () => {
-                        const res = await fetch(`/api/jobs/${j.id}/invoice-draft`, { method: "POST" });
-                        const data = await res.json().catch(() => ({}));
-                        if (res.ok) {
-                          router.push("/invoices");
-                        } else {
-                          setNotice({ message: data.error || "Could not create the invoice draft.", tone: "error" });
-                          window.scrollTo({ top: 0, behavior: "smooth" });
-                        }
-                      }}
-                      className="rounded-lg bg-accent px-3 py-1.5 text-xs text-accent-foreground"
-                    >
-                      Create invoice draft
-                    </button>
-                  )}
-                  <button onClick={() => openEdit(j)} className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5">
-                    <Pencil className="mr-1 inline h-3.5 w-3.5" /> Edit
-                  </button>
-                  <button onClick={() => { setDeleteError(""); setToDelete(j); }} className="text-muted-foreground hover:text-danger" title="Delete">
-                    <Trash2 className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
+                  <RowActions
+                    label={`More actions for ${j.title}`}
+                    primary={
+                      j.status !== "Completed" ? <button onClick={() => openFinish(j)} className={btn.secondary}><CheckCircle className="h-3.5 w-3.5" /> Finish job</button>
+                      : !j.invoice ? <button onClick={() => draftInvoice(j)} className={btn.primary}><FileText className="h-3.5 w-3.5" /> Create invoice</button>
+                      : null
+                    }
+                    items={[
+                      { label: "Edit job", icon: Pencil, onClick: () => openEdit(j) },
+                      { label: "Delete job", icon: Trash2, onClick: () => { setDeleteError(""); setToDelete(j); }, danger: true },
+                    ]}
+                  />
+                </li>
+              );
+            })}
+          </ul>
         )}
-      </section>
+      </div>
 
       <Modal open={showForm} onClose={() => { setShowForm(false); setEditingId(null); }} title={editingId ? "Edit Job" : "Schedule a Job"}>
         <form onSubmit={save} className="max-h-[70vh] space-y-5 overflow-y-auto pr-1">

@@ -2,7 +2,8 @@
 
 import { Fragment, useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Plus, Search, Trash2, Pencil, Truck } from "lucide-react";
+import { ExternalLink, FileText, Plus, Search, Trash2, Pencil, Truck } from "lucide-react";
+import { RowActions } from "@/components/ui/row-actions";
 import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader, toneOf } from "@/components/ui/page";
 import { Modal } from "@/components/ui/modal";
 import { EquipmentForm } from "@/components/equipment-form";
@@ -29,7 +30,7 @@ type Equipment = {
 const statusStyles: Record<string, string> = {
   Available: "bg-emerald-500/15 text-emerald-400",
   "In Use": "bg-cyan-500/15 text-cyan-400",
-  Maintenance: "bg-red-500/15 text-red-400",
+  Maintenance: "bg-amber-500/15 text-amber-400",
   Inactive: "bg-slate-500/15 text-slate-400",
 };
 
@@ -294,18 +295,16 @@ export default function EquipmentPage() {
             <div className="p-8 text-center text-sm text-muted-foreground">No equipment matches your search.</div>
           )
         ) : (
-          <table className="w-full min-w-[900px] text-sm">
+          <table className="w-full text-sm sm:min-w-[760px]">
             <thead className="border-b border-border text-left text-xs uppercase tracking-wider text-muted-foreground">
               <tr>
-                <th className="px-4 py-3">Name</th>
-                <th className="px-4 py-3">Unit #</th>
-                <th className="px-4 py-3">Category</th>
+                <th className="px-4 py-3">Machine</th>
                 <th className="px-4 py-3">Status</th>
-                <th className="px-4 py-3">Service</th>
-                <th className="px-4 py-3">Hour Meter</th>
-                <th className="px-4 py-3">Location</th>
-                <th className="px-4 py-3">Rates</th>
-                <th className="px-4 py-3"></th>
+                <th className="hidden sm:table-cell px-4 py-3">Service</th>
+                <th className="hidden sm:table-cell px-4 py-3 text-right">Hours</th>
+                <th className="hidden sm:table-cell px-4 py-3">Location</th>
+                <th className="hidden sm:table-cell px-4 py-3 text-right">Rate</th>
+                <th className="px-4 py-3"><span className="sr-only">Actions</span></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-border">
@@ -324,6 +323,7 @@ export default function EquipmentPage() {
                       ) : null}
                       <span>
                         {eq.name}
+                        <span className="mt-0.5 block text-xs font-normal text-muted-foreground">{[eq.unitNumber, eq.category].filter(Boolean).join(" · ")}</span>
                         {eq.photoSource === "unsplash" && eq.photoPhotographer && (
                           <span className="mt-0.5 block text-[10px] font-normal text-muted-foreground">
                             Photo by <a href={eq.photoPhotographerUrl || eq.photoSourceUrl || "#"} target="_blank" className="underline" onClick={(e) => e.stopPropagation()}>{eq.photoPhotographer}</a> on <a href="https://unsplash.com/?utm_source=equipmentai&utm_medium=referral" target="_blank" className="underline" onClick={(e) => e.stopPropagation()}>Unsplash</a>
@@ -332,59 +332,39 @@ export default function EquipmentPage() {
                       </span>
                     </Link>
                   </td>
-                  <td className="px-4 py-3 text-muted-foreground">{eq.unitNumber}</td>
-                  <td className="px-4 py-3">{eq.category}</td>
                   <td className="px-4 py-3">
                     <span className={`rounded-full px-2 py-0.5 text-xs ${statusStyles[eq.status] || ""}`}>
                       {eq.status}
                     </span>
                   </td>
-                  <td className="px-4 py-3">
-                    <span className={`rounded-full px-2 py-0.5 text-xs ${serviceStyles[eq.serviceStatus || "Not configured"] || ""}`}>
-                      {eq.serviceStatus || "Not configured"}
-                    </span>
+                  <td className="hidden sm:table-cell px-4 py-3">
+                    {eq.serviceStatus && eq.serviceStatus !== "Not configured" ? (
+                      <span className={`rounded-full px-2 py-0.5 text-xs ${serviceStyles[eq.serviceStatus] || ""}`}>{eq.serviceStatus}</span>
+                    ) : (
+                      <span className="text-xs text-muted-foreground" title="No service interval set for this machine">Not set</span>
+                    )}
                   </td>
-                  <td className="px-4 py-3 text-muted-foreground">{eq.hourMeter != null ? eq.hourMeter.toLocaleString() : "—"}</td>
-                  <td className="px-4 py-3">{eq.location || "—"}</td>
-                  <td className="px-4 py-3 text-xs text-muted-foreground">
-                    ${eq.hourlyRate}/hr · ${eq.dailyRate}/day
+                  <td className="hidden sm:table-cell px-4 py-3 text-right text-muted">{eq.hourMeter != null ? eq.hourMeter.toLocaleString() : "—"}</td>
+                  <td className="hidden sm:table-cell px-4 py-3 text-muted">{eq.location || "—"}</td>
+                  <td className="hidden sm:table-cell px-4 py-3 text-right">
+                    <div className="font-medium">${eq.hourlyRate}/hr</div>
+                    {eq.dailyRate ? <div className="text-xs text-muted-foreground">${eq.dailyRate}/day</div> : null}
                   </td>
-                  <td className="px-4 py-3 text-right">
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        onClick={(e) => { e.stopPropagation(); openDocs(eq); }}
-                        className={`rounded-lg border px-3 py-1.5 text-xs ${docTarget?.id === eq.id ? "border-accent bg-accent/10 text-accent" : "border-accent/40 text-accent hover:bg-accent/10"}`}
-                      >
-                        {docTarget?.id === eq.id ? "Hide documents" : "Documents"}
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setEditing(eq);
-                          setModalOpen(true);
-                        }}
-                        className="rounded-lg border border-border px-3 py-1.5 text-xs hover:bg-foreground/5"
-                        aria-label={`Edit ${eq.name}`}
-                      >
-                        <Pencil className="mr-1 inline h-3.5 w-3.5" /> Edit
-                      </button>
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDeleteError(null);
-                          setToDelete(eq);
-                        }}
-                        className="text-muted-foreground hover:text-danger"
-                        aria-label={`Delete ${eq.name}`}
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
+                  <td className="px-4 py-3" onClick={(e) => e.stopPropagation()}>
+                    <RowActions
+                      label={`More actions for ${eq.name}`}
+                      items={[
+                        { label: "Open profile", icon: ExternalLink, href: `/equipment/${eq.id}` },
+                        { label: "Edit machine", icon: Pencil, onClick: () => { setEditing(eq); setModalOpen(true); } },
+                        { label: docTarget?.id === eq.id ? "Hide documents" : "Documents", icon: FileText, onClick: () => openDocs(eq) },
+                        { label: "Delete machine", icon: Trash2, onClick: () => { setDeleteError(null); setToDelete(eq); }, danger: true },
+                      ]}
+                    />
                   </td>
                 </tr>
                 {docTarget?.id === eq.id && (
                   <tr>
-                    <td colSpan={9} className="bg-background/40 px-4 py-3">
+                    <td colSpan={7} className="bg-background/40 px-4 py-3">
                       <div className="space-y-3" onClick={(e) => e.stopPropagation()}>
                         <div className="text-sm font-medium">Documents · {eq.name}</div>
                         <input
