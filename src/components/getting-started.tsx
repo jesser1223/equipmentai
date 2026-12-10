@@ -2,11 +2,38 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Check, FlaskConical, Loader2, Sparkles, X } from "lucide-react";
+import { Check, FlaskConical, ListChecks, Loader2, Sparkles, X } from "lucide-react";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { nextStep, setupSteps, type SetupStatus } from "@/lib/setup";
 
 const HIDE_KEY = "setup-guide-hidden";
+/** The guide tells the header button whether it's hidden and how far along setup is; the button asks it to come back. */
+const STATE_EVENT = "setup-guide-state";
+const SHOW_EVENT = "setup-guide-show";
+type GuideState = { hidden: boolean; done: number; total: number; finished: boolean };
+
+/** Dashboard header button: shown only while the guide is hidden and setup isn't finished. */
+export function SetupGuideButton() {
+  const [state, setState] = useState<GuideState | null>(null);
+  useEffect(() => {
+    const on = (e: Event) => setState((e as CustomEvent<GuideState>).detail);
+    window.addEventListener(STATE_EVENT, on);
+    window.dispatchEvent(new Event("setup-guide-ask"));
+    return () => window.removeEventListener(STATE_EVENT, on);
+  }, []);
+  if (!state || !state.hidden || state.finished) return null;
+  return (
+    <button
+      onClick={() => window.dispatchEvent(new Event(SHOW_EVENT))}
+      className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2 text-sm font-medium hover:bg-foreground/5"
+      title="Show the setup guide again"
+    >
+      <ListChecks className="h-4 w-4 text-accent" />
+      Setup guide
+      <span className="rounded-full bg-foreground/[0.07] px-1.5 text-xs font-semibold tabular-nums text-muted">{state.done}/{state.total}</span>
+    </button>
+  );
+}
 
 /**
  * First-day guide: five cards in a row. Every step is checked against the company's real records
@@ -35,11 +62,31 @@ export function GettingStarted() {
     const onFocus = () => document.visibilityState === "visible" && load();
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onFocus);
+    // The header button brings it back.
+    const onShow = () => {
+      localStorage.removeItem(HIDE_KEY);
+      localStorage.removeItem("setup-guide-view");
+      setHidden(false);
+    };
+    window.addEventListener(SHOW_EVENT, onShow);
     return () => {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
+      window.removeEventListener(SHOW_EVENT, onShow);
     };
   }, [load]);
+
+  // Keep the header button in step: hidden or not, and how many steps are done.
+  useEffect(() => {
+    if (!status) return;
+    const steps = setupSteps(status);
+    const done = steps.filter((s) => s.done).length;
+    const detail: GuideState = { hidden, done, total: steps.length, finished: done === steps.length };
+    const send = () => window.dispatchEvent(new CustomEvent(STATE_EVENT, { detail }));
+    send();
+    window.addEventListener("setup-guide-ask", send);
+    return () => window.removeEventListener("setup-guide-ask", send);
+  }, [status, hidden]);
 
   const sample = async (kind: "add" | "remove") => {
     setBusy(kind);
