@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CalendarPlus, Check, Mail, Pencil, Plus, Printer, Quote as QuoteIcon, Send, Trash2, X } from "lucide-react";
+import { CalendarPlus, Check, Download, Mail, Pencil, Plus, Printer, Quote as QuoteIcon, Send, Trash2, X } from "lucide-react";
 import { RowActions, btn } from "@/components/ui/row-actions";
 import { money } from "@/lib/format";
 import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader, toneOf, StatusBadge } from "@/components/ui/page";
@@ -67,21 +67,9 @@ export default function QuotesPage() {
     setTimeout(() => setToast(""), 2500);
   };
 
+  // Opens the branded PDF (the same one customers get) in a new tab, ready to print.
   const printQuote = (quote: any) => {
-    const frame = document.createElement("iframe");
-    frame.style.position = "fixed";
-    frame.style.right = "0";
-    frame.style.bottom = "0";
-    frame.style.width = "0";
-    frame.style.height = "0";
-    frame.style.border = "0";
-    frame.src = `/quotes/${quote.id}/print`;
-    document.body.appendChild(frame);
-    frame.onload = () => {
-      frame.contentWindow?.focus();
-      frame.contentWindow?.print();
-      setTimeout(() => frame.remove(), 1000);
-    };
+    window.open(`/api/quotes/${quote.id}/pdf?inline=1`, "_blank", "noopener");
   };
 
   const openConvert = (quote: any) => {
@@ -179,7 +167,8 @@ export default function QuotesPage() {
                       items={[
                         { label: "Edit quote", icon: Pencil, onClick: () => setEditTarget(q), hidden: !!q.job },
                         { label: "Email to customer", icon: Mail, onClick: () => { setEmailTarget(q); setEmailTo(q.customer?.email || ""); } },
-                        { label: "Print", icon: Printer, onClick: () => printQuote(q) },
+                        { label: "View / print PDF", icon: Printer, onClick: () => printQuote(q) },
+                        { label: "Download PDF", icon: Download, href: `/api/quotes/${q.id}/pdf`, external: true },
                         { label: "Mark declined", icon: X, onClick: () => setStatus(q, "Declined"), hidden: q.status !== "Sent" },
                         { label: "Delete quote", icon: Trash2, onClick: () => setToDelete(q), danger: true },
                       ]}

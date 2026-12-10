@@ -11,7 +11,9 @@ export default auth((req) => {
   const isMarketing = path === "/" || MARKETING.some((p) => path === p || path.startsWith(p + "/"));
   const isPublic = isMarketing || PUBLIC.some((p) => path.startsWith(p)) || path.startsWith("/api/auth") || path.startsWith("/api/signup")
     // JARVIS connection: no browser session; the route itself requires the JARVIS_API_TOKEN bearer secret.
-    || path === "/api/jarvis";
+    || path === "/api/jarvis"
+    // Company logos: public so they show in emailed invoices and quotes. The route serves images only.
+    || path.startsWith("/api/logo/");
   const isOwner = !!(req.auth?.user as any)?.isOwner;
 
   if (!isLoggedIn && !isPublic) {

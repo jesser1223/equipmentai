@@ -274,13 +274,9 @@ export default function InvoicesPage() {
     load();
   };
 
+  // Opens the branded PDF (the same one customers get) in a new tab, ready to print.
   const printInvoice = (inv: any) => {
-    const frame = document.createElement("iframe");
-    Object.assign(frame.style, { position: "fixed", right: "0", bottom: "0", width: "0", height: "0", border: "0" });
-    frame.src = `/print/invoice/${inv.id}`;
-    document.body.appendChild(frame);
-    // The print page calls window.print() itself after the invoice loads.
-    setTimeout(() => frame.remove(), 8000);
+    window.open(`/api/invoices/${inv.id}/pdf?inline=1`, "_blank", "noopener");
   };
 
   // Fill the invoice from a job: its customer, every machine on it, and the hours if it was finished.

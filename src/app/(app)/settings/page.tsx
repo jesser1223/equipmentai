@@ -72,7 +72,10 @@ export default function SettingsPage() {
             <Field label="Address" value={org.address || ""} onChange={set("address")} wide />
             <Field label="Phone" value={org.phone || ""} onChange={set("phone")} type="tel" />
             <Field label="Email" value={org.email || ""} onChange={set("email")} type="email" />
-            <Field label="Logo URL" value={org.logoUrl || ""} onChange={set("logoUrl")} placeholder="https://…" wide />
+          </Section>
+
+          <Section title="Logo and invoice look" hint="Your logo goes at the top of every invoice, quote and email.">
+            <LogoPicker logoUrl={org.logoUrl || ""} onChange={(logoUrl) => setOrg({ ...org, logoUrl })} onError={(message) => setNotice({ message, tone: "error" })} />
           </Section>
 
           <Section title="Tax and invoices">
@@ -101,6 +104,62 @@ export default function SettingsPage() {
           </div>
         </form>
       )}
+    </div>
+  );
+}
+
+function LogoPicker({ logoUrl, onChange, onError }: { logoUrl: string; onChange: (url: string | null) => void; onError: (message: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const upload = async (file: File | undefined) => {
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) return onError("The logo must be 2 MB or smaller.");
+    setBusy(true);
+    try {
+      const body = new FormData();
+      body.append("file", file);
+      const res = await fetch("/api/settings/logo", { method: "PUT", body });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Could not upload the logo.");
+      onChange(data.logoUrl);
+    } catch (err: any) {
+      onError(err.message || "Could not upload the logo.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch("/api/settings/logo", { method: "DELETE" });
+      if (!res.ok) throw new Error();
+      onChange(null);
+    } catch {
+      onError("Could not remove the logo.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-col gap-4 sm:col-span-2 sm:flex-row sm:items-center">
+      <div className="flex h-20 w-44 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-dashed border-border bg-white p-2">
+        {logoUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={logoUrl} alt="Company logo" className="max-h-full max-w-full object-contain" />
+        ) : (
+          <span className="text-xs text-slate-500">No logo yet</span>
+        )}
+      </div>
+      <div className="space-y-2">
+        <div className="flex flex-wrap gap-2">
+          <label className={`cursor-pointer rounded-lg bg-accent px-3 py-2 text-sm font-medium text-accent-foreground hover:opacity-90 ${busy ? "pointer-events-none opacity-50" : ""}`}>
+            {busy ? "Working…" : logoUrl ? "Replace logo" : "Upload logo"}
+            <input type="file" accept="image/png,image/jpeg" className="sr-only" onChange={(e) => { upload(e.target.files?.[0]); e.target.value = ""; }} />
+          </label>
+          {logoUrl && <button type="button" onClick={remove} disabled={busy} className="rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-foreground/5">Remove</button>}
+          <a href="/api/settings/invoice-preview" target="_blank" rel="noopener" className="rounded-lg border border-border px-3 py-2 text-sm font-medium hover:bg-foreground/5">See a sample invoice</a>
+        </div>
+        <p className="text-xs text-muted-foreground">PNG or JPG, up to 2 MB. A wide logo on a white or clear background looks best. Save your other details first to see them on the sample.</p>
+      </div>
     </div>
   );
 }
