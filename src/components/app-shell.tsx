@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
+import { BrandMark } from "@/components/brand-mark";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOut, useSession } from "next-auth/react";
 import {
   BarChart3, Calendar, ClipboardList, FileText, LayoutDashboard, LogOut, Menu, Moon, Package, Quote, Receipt,
-  Settings, ShieldCheck, Sparkles, Sun, Truck, Users, Wrench, X, type LucideIcon,
+  Settings, ShieldCheck, Sparkles, Sun, Truck, Users, X, type LucideIcon,
 } from "lucide-react";
 import { rememberTimeZone } from "@/lib/day-input";
 
@@ -50,13 +51,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const { data: session } = useSession();
   const user = session?.user as any;
   const [open, setOpen] = useState(false);
-  const [dark, setDark] = useState(true);
+  const [dark, setDark] = useState(false);
   const [trial, setTrial] = useState<{ daysRemaining: number | null; subscriptionStatus?: string | null } | null>(null);
 
-  useEffect(() => {
+  // The app has its own theme setting (light unless the user picks dark); the marketing site keeps its own.
+  useLayoutEffect(() => {
+    const appDark = localStorage.getItem("app-theme") === "dark";
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setDark(document.documentElement.classList.contains("dark"));
+    setDark(appDark);
+    document.documentElement.classList.toggle("dark", appDark);
     rememberTimeZone();
+    return () => {
+      document.documentElement.classList.toggle("dark", (localStorage.getItem("theme") || "dark") === "dark");
+    };
   }, []);
 
   // Trial days left: refreshed on every page change and right after an admin edits a plan.
@@ -80,7 +87,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const next = !dark;
     setDark(next);
     document.documentElement.classList.toggle("dark", next);
-    localStorage.setItem("theme", next ? "dark" : "light");
+    localStorage.setItem("app-theme", next ? "dark" : "light");
   };
 
   const sections = user?.isOwner
@@ -97,16 +104,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       {open && <div className="fixed inset-0 z-40 bg-black/50 md:hidden" onClick={() => setOpen(false)} aria-hidden />}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-border bg-sidebar transition-transform duration-200 md:sticky md:top-0 md:h-screen md:translate-x-0 ${
+        className={`app-sidebar fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r border-border bg-sidebar transition-transform duration-200 md:sticky md:top-0 md:h-screen md:translate-x-0 ${
           open ? "translate-x-0" : "-translate-x-full"
         }`}
         aria-label="Main navigation"
       >
         <div className="flex h-16 shrink-0 items-center justify-between border-b border-border px-4">
           <Link href="/dashboard" className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-gradient-to-br from-accent to-accent/60 shadow-sm">
-              <Wrench className="h-[18px] w-[18px] text-accent-foreground" />
-            </div>
+            <BrandMark size={36} />
             <div className="leading-tight">
               <div className="text-sm font-semibold tracking-tight">EquipmentAI</div>
               <div className="max-w-[150px] truncate text-[11px] text-muted-foreground">{user?.organizationName || "Fleet management"}</div>
@@ -130,7 +135,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       href={item.href}
                       aria-current={active ? "page" : undefined}
                       className={`relative flex items-center gap-3 rounded-lg px-3 py-2 text-sm transition-colors ${
-                        active ? "bg-foreground/[0.06] font-semibold text-foreground" : "font-medium text-muted hover:bg-foreground/5 hover:text-foreground"
+                        active ? "bg-white/[0.08] font-semibold text-foreground" : "font-medium text-muted hover:bg-foreground/5 hover:text-foreground"
                       }`}
                     >
                       {active && <span className="absolute inset-y-1.5 left-0 w-[3px] rounded-r-full bg-accent" aria-hidden />}

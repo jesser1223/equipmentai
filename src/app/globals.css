@@ -56,44 +56,65 @@ body:has(.app-shell) > button[aria-label="Toggle theme"] {
   display: none;
 }
 
-/* Light mode for the app (dark stays the default). */
+/* App theme. Light is the default; brand accent is a work-equipment yellow. */
 html:not(.dark) .app-shell {
-  --color-background: #f4f6f9;
-  --color-foreground: #0f172a;
+  --color-background: #f4f5f7;
+  --color-foreground: #14161b;
   --color-card: #ffffff;
-  --color-card-foreground: #0f172a;
-  --color-border: #e2e8f0;
-  --color-accent: #0891b2;
-  --color-accent-foreground: #ffffff;
-  --color-muted: #475569;
-  --color-muted-foreground: #64748b;
-  --color-success: #059669;
-  --color-warning: #b45309;
+  --color-card-foreground: #14161b;
+  --color-border: #e3e5ea;
+  --color-accent: #f5b300;
+  --color-accent-foreground: #1a1405;
+  --color-muted: #4b5260;
+  --color-muted-foreground: #6b7280;
+  --color-success: #047857;
+  --color-warning: #c2410c;
   --color-danger: #dc2626;
-  --color-sidebar: #ffffff;
+  --color-sidebar: #14161b;
   color-scheme: light;
 }
+/* Yellow is for buttons and highlights; text in the accent colour uses a deeper amber so it stays readable on white. */
+html:not(.dark) .app-shell .text-accent,
+html:not(.dark) .app-shell .hover:text-accent:hover,
+html:not(.dark) .app-shell .group:hover .group-hover:text-accent { color: #8a5300; }
 html:not(.dark) .app-shell .text-emerald-400 { color: #047857; }
 html:not(.dark) .app-shell .text-red-400 { color: #dc2626; }
-html:not(.dark) .app-shell .text-amber-400 { color: #b45309; }
-html:not(.dark) .app-shell .text-cyan-400 { color: #0e7490; }
-html:not(.dark) .app-shell .text-slate-400 { color: #475569; }
+html:not(.dark) .app-shell .text-amber-400 { color: #c2410c; }
+html:not(.dark) .app-shell .text-cyan-400 { color: #8a5300; }
+html:not(.dark) .app-shell .text-slate-400 { color: #4b5260; }
 html:not(.dark) .app-shell .text-amber-100 { color: #78350f; }
 html:not(.dark) .app-shell .shadow-2xl,
-html:not(.dark) .app-shell .shadow-lg { --tw-shadow-color: rgb(15 23 42 / 0.08); }
+html:not(.dark) .app-shell .shadow-lg { --tw-shadow-color: rgb(20 22 27 / 0.08); }
 
-/* Dark mode for the app: calmer, more neutral surfaces than the marketing site. */
 .dark .app-shell {
-  --color-background: #0a0d13;
-  --color-card: #11151d;
-  --color-card-foreground: #f1f5f9;
-  --color-foreground: #f1f5f9;
-  --color-border: rgba(148, 163, 184, 0.13);
-  --color-muted: #a3adbd;
-  --color-muted-foreground: #737d8f;
-  --color-sidebar: #0d1017;
+  --color-background: #0c0d10;
+  --color-card: #15171c;
+  --color-card-foreground: #f3f4f6;
+  --color-foreground: #f3f4f6;
+  --color-border: rgba(161, 167, 179, 0.14);
+  --color-accent: #fbbf24;
+  --color-accent-foreground: #1a1405;
+  --color-muted: #a1a7b3;
+  --color-muted-foreground: #7c8390;
+  --color-warning: #fb923c;
+  --color-sidebar: #0f1013;
   color-scheme: dark;
 }
+
+/* The sidebar is always charcoal with yellow highlights, in both themes. */
+.app-shell .app-sidebar {
+  --color-background: #14161b;
+  --color-foreground: #f3f4f6;
+  --color-muted: #a1a7b3;
+  --color-muted-foreground: #7c8390;
+  --color-border: rgba(255, 255, 255, 0.08);
+  --color-accent: #fbbf24;
+  --color-accent-foreground: #1a1405;
+  color: #f3f4f6;
+  color-scheme: dark;
+}
+html:not(.dark) .app-shell .app-sidebar .text-accent,
+html:not(.dark) .app-shell .app-sidebar .hover:text-accent:hover { color: #fbbf24; }
 
 /* Cards: a hairline shadow so panels sit cleanly on the page. */
 @layer components {
