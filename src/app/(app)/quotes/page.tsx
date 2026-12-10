@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useOpenFromLink } from "@/lib/use-open-from-link";
 import { CalendarPlus, Check, Download, Mail, Pencil, Plus, Printer, Quote as QuoteIcon, Send, Trash2, X } from "lucide-react";
 import { RowActions, btn } from "@/components/ui/row-actions";
 import { money } from "@/lib/format";
@@ -18,6 +19,7 @@ export default function QuotesPage() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [equipment, setEquipment] = useState<Equipment[]>([]);
   const [open, setOpen] = useState(false);
+  useOpenFromLink(useCallback(() => setOpen(true), []));
   const [toast, setToast] = useState("");
   const [toDelete, setToDelete] = useState<any>(null);
   const [deleting, setDeleting] = useState(false);

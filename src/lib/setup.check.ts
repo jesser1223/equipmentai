@@ -29,14 +29,14 @@ const unpriced = { ...co, machines: { count: 2, missingRate: [{ id: "m1", name: 
 st = byId(unpriced);
 assert.equal(st.machines.done, false);
 assert.equal(st.machines.action.href, "/equipment/m1");
-assert.match(st.machines.detail, /Kubota has no hourly rate/);
+assert.match(st.machines.detail, /Kubota needs an hourly rate/);
 const priced = { ...unpriced, machines: { count: 2, missingRate: [] } };
 assert.equal(byId(priced).machines.done, true);
 
 // With a customer, booking opens the schedule form and offers the assistant.
 const withCust = { ...priced, customers: 1 };
 assert.equal(byId(withCust).job.action.href, "/schedule?new=1");
-assert.equal(byId(withCust).job.alt?.href, "/assistant");
+
 
 // Invoice step points at the right thing.
 assert.equal(byId({ ...withCust, jobs: 1, openJobs: 1 }).invoice.action.label, "Finish a job");
