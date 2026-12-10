@@ -1,3 +1,4 @@
+import { createElement } from "react";
 import { Construction, Forklift, Shovel, Tractor, Truck, type LucideIcon } from "lucide-react";
 
 type Machine = { id: string; name?: string | null; category?: string | null; photoSource?: string | null; photoUrl?: string | null };
@@ -26,10 +27,10 @@ export function MachineThumb({ machine, className = "h-10 w-12", rounded = "roun
     // eslint-disable-next-line @next/next/no-img-element
     return <img src={src} alt="" className={`${className} ${rounded} shrink-0 object-cover ring-1 ring-border`} />;
   }
-  const Icon = machineIcon(machine.category, machine.name);
+  const icon = createElement(machineIcon(machine.category, machine.name), { className: "h-1/2 w-1/2", strokeWidth: 1.75 });
   return (
     <div className={`${className} ${rounded} flex shrink-0 items-center justify-center ${onDark ? "bg-[#fbbf24] text-[#1a1405]" : "bg-accent/15 text-accent"}`} aria-hidden>
-      <Icon className="h-1/2 w-1/2" strokeWidth={1.75} />
+      {icon}
     </div>
   );
 }

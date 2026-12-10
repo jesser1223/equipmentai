@@ -10,7 +10,6 @@ type Job = {
   equipmentId?: string | null; machines?: { equipmentId: string }[]; customer?: { name?: string | null } | null;
 };
 
-const DAY = 86400000;
 const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
 const monday = (d: Date) => { const s = startOfDay(d); const back = (s.getDay() + 6) % 7; return new Date(s.getFullYear(), s.getMonth(), s.getDate() - back); };
 const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);

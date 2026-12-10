@@ -298,6 +298,7 @@ export default function SchedulePage() {
     finishFromLink.current = true;
     const job = jobs.find((x) => x.id === id && x.status !== "Completed");
     window.history.replaceState(null, "", "/schedule");
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (job) openFinish(job);
   }, [loading, jobs]); // eslint-disable-line react-hooks/exhaustive-deps
 
