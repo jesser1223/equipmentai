@@ -6,7 +6,8 @@ import { Calendar as CalendarIcon } from "lucide-react";
 import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader, StatusBadge } from "@/components/ui/page";
 import { RowActions, btn } from "@/components/ui/row-actions";
 import { dateRange } from "@/lib/format";
-import { Pencil, Plus, Trash2, CheckCircle, FileText, MapPin, Truck } from "lucide-react";
+import { Pencil, Plus, Trash2, CheckCircle, FileText, MapPin, Truck, List, CalendarDays } from "lucide-react";
+import { WeekBoard } from "@/components/week-board";
 import { calculateJobCharges } from "@/lib/job-billing";
 import { machinesOf } from "@/lib/job-machines";
 import { Modal } from "@/components/ui/modal";
@@ -46,6 +47,12 @@ export default function SchedulePage() {
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [filterStatus, setFilterStatus] = useState("all");
+  const [view, setView] = useState<"list" | "week">("list");
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (localStorage.getItem("schedule-view") === "week") setView("week");
+  }, []);
+  const pickView = (v: "list" | "week") => { setView(v); localStorage.setItem("schedule-view", v); };
   const [toComplete, setToComplete] = useState<any>(null);
   const [completeForm, setCompleteForm] = useState({
     actualHours: "",
@@ -308,6 +315,8 @@ export default function SchedulePage() {
       {notice && <Notice message={notice.message} tone={notice.tone} onClose={() => setNotice(null)} />}
 
       {jobs.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+        {view === "list" ? (
         <div role="tablist" aria-label="Filter jobs by status" className="flex flex-wrap gap-1 rounded-xl border border-border bg-card p-1 sm:inline-flex">
           {tabs.map((t) => (
             <button
@@ -324,8 +333,22 @@ export default function SchedulePage() {
             </button>
           ))}
         </div>
+        ) : <p className="text-sm text-muted">Each row is a machine. Gaps are days it&rsquo;s free to book.</p>}
+          <div className="inline-flex rounded-xl border border-border bg-card p-1" role="group" aria-label="Schedule view">
+            {(["list", "week"] as const).map((v) => (
+              <button key={v} onClick={() => pickView(v)} aria-pressed={view === v}
+                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium ${view === v ? "bg-foreground/[0.08] text-foreground" : "text-muted hover:text-foreground"}`}>
+                {v === "list" ? <List className="h-4 w-4" /> : <CalendarDays className="h-4 w-4" />}
+                {v === "list" ? "List" : "Week"}
+              </button>
+            ))}
+          </div>
+        </div>
       )}
 
+      {view === "week" && jobs.length > 0 && !loading ? (
+        <WeekBoard jobs={jobs} equipment={equipment} onOpen={(j) => openEdit(j)} />
+      ) : (
       <div className="overflow-hidden rounded-xl border border-border bg-card">
         {loading ? (
           <LoadingRows />
@@ -398,6 +421,7 @@ export default function SchedulePage() {
           </ul>
         )}
       </div>
+      )}
 
       <Modal open={showForm} onClose={() => { setShowForm(false); setEditingId(null); }} title={editingId ? "Edit Job" : "Schedule a Job"}>
         <form onSubmit={save} className="max-h-[70vh] space-y-5 overflow-y-auto pr-1">
