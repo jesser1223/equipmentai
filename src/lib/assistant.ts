@@ -54,11 +54,11 @@ const INTENT_CUES: Record<string, string[]> = {
   confirm: ["yes", "confirm", "go ahead", "do it", "save it", "that's right", "thats right", "ok", "okay"],
   cancel: ["no", "cancel", "stop", "never mind", "nevermind"],
   help: ["what can you do", "help", "how do i"],
-  briefing: ["today", "briefing", "my day", "what's on", "whats on", "on today", "this morning"],
+  briefing: ["today", "briefing", "my day", "what's on", "whats on", "on today", "this morning", "going on", "what do i have", "happening", "agenda", "anything booked", "anything on"],
   outstanding: ["outstanding", "unpaid", "owe", "owes", "receivable", "who hasn't paid", "who hasnt paid"],
   maintenance: ["maintenance", "service due", "needs service", "due for service"],
   availability: ["available", "availability", "free", "booked"],
-  rates: ["rate", "rates", "how much", "what does it cost", "hourly"],
+  rates: ["rate", "rates", "how much", "what does it cost", "hourly", "cost", "charge", "per hour", "per day", "price", "pricing"],
   complete_job: ["finish", "complete", "wrap up", "done with", "we worked", "worked"],
   create_invoice: ["invoice", "bill", "make the invoice", "generate invoice"],
   create_quote: ["quote", "estimate"],
@@ -96,6 +96,7 @@ export function detectIntent(raw: string, context: AssistantContext = {}) {
   if (/(book|schedule|put).*(tomorrow|today|monday|tuesday|wednesday|thursday|friday|saturday|sunday|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|\d{4}-\d{2}-\d{2})/.test(text)) scores.create_job = (scores.create_job || 0) + 3;
   if (/we worked|worked \d+/.test(text)) scores.complete_job = (scores.complete_job || 0) + 3;
   if (/invoice|bill/.test(text) && /make|create|generate|prepare/.test(text)) scores.create_invoice = (scores.create_invoice || 0) + 3;
+  if (/\b(available|free)\b/.test(text) && /\b(machines?|equipment|is|are|which|what)\b/.test(text)) scores.availability = (scores.availability || 0) + 3;
   if (/convert|turn into a job|into a job/.test(text)) scores.convert_quote = (scores.convert_quote || 0) + 5;
   const ranked = Object.entries(scores).filter(([, score]) => score > 0).sort((a, b) => b[1] - a[1]);
   return ranked[0]?.[0] || "unknown";

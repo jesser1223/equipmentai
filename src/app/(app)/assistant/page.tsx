@@ -19,13 +19,25 @@ type LinkOut = { label: string; href: string };
 type Msg = { id?: string; role: "user" | "assistant"; content: string; card?: Card; options?: Option[]; links?: LinkOut[]; error?: boolean };
 type Conversation = { id: string; title: string | null; updatedAt: string; pendingActionId: string | null; messages: Msg[] };
 
-const STARTERS = [
-  "What's on today?",
-  "Who hasn't paid?",
-  "Book a job for tomorrow",
-  "Draft a quote",
-  "Finish a job",
-  "Which equipment needs service?",
+const STARTER_GROUPS: { title: string; items: { label: string; message: string }[] }[] = [
+  {
+    title: "Ask me",
+    items: [
+      { label: "What's on this week?", message: "What jobs do I have this week?" },
+      { label: "Who owes me money?", message: "Who owes me money?" },
+      { label: "Which jobs aren't invoiced yet?", message: "Which jobs haven't been invoiced?" },
+      { label: "How did we do this month?", message: "How did we do this month?" },
+    ],
+  },
+  {
+    title: "Get it done",
+    items: [
+      { label: "Book a job", message: "I need to book a job" },
+      { label: "Draft a quote", message: "I need to make a quote" },
+      { label: "Finish a job", message: "Finish a job" },
+      { label: "Invoice a finished job", message: "Invoice a job" },
+    ],
+  },
 ];
 
 function money(n: number, currency = "CAD") {
@@ -226,15 +238,23 @@ export default function AssistantPage() {
               <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-accent/10 text-accent">
                 <Sparkles className="h-6 w-6" />
               </div>
-              <h2 className="text-lg font-semibold">What do you need done?</h2>
+              <h2 className="text-lg font-semibold">Hi! How can I help?</h2>
               <p className="mt-1 text-sm text-muted-foreground">
-                Ask in plain words, using your own customer and machine names. For example: &ldquo;Book Smith tomorrow at 7 with the excavator&rdquo; or &ldquo;Finish the Smith job, we worked 6 hours.&rdquo;
+                Type the way you&rsquo;d text the office, like &ldquo;book Sarah Thursday with the digger&rdquo; or &ldquo;who owes me money?&rdquo;. I&rsquo;ll always show you a preview before I save anything.
               </p>
-              <div className="mt-5 grid w-full grid-cols-1 gap-2 sm:grid-cols-2">
-                {STARTERS.map((s) => (
-                  <button key={s} onClick={() => send(s)} className="rounded-lg border border-border px-3 py-2.5 text-left text-sm hover:border-accent/50 hover:bg-accent/5">
-                    {s}
-                  </button>
+              <div className="mt-6 grid w-full grid-cols-1 gap-5 text-left sm:grid-cols-2">
+                {STARTER_GROUPS.map((g) => (
+                  <div key={g.title}>
+                    <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{g.title}</div>
+                    <div className="space-y-2">
+                      {g.items.map((s) => (
+                        <button key={s.label} onClick={() => send(s.message)} className="flex w-full items-center justify-between gap-2 rounded-lg border border-border px-3 py-2.5 text-left text-sm hover:border-accent/50 hover:bg-accent/5">
+                          {s.label}
+                          <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 ))}
               </div>
             </div>
@@ -294,7 +314,7 @@ export default function AssistantPage() {
 
           {busy && (
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
-              <Loader2 className="h-4 w-4 animate-spin" /> Working…
+              <Loader2 className="h-4 w-4 animate-spin" /> Thinking…
             </div>
           )}
           <div ref={endRef} />
