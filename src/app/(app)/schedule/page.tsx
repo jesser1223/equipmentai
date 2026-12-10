@@ -8,6 +8,7 @@ import { RowActions, btn } from "@/components/ui/row-actions";
 import { dateRange } from "@/lib/format";
 import { Pencil, Plus, Trash2, CheckCircle, FileText, MapPin, Truck, List, CalendarDays } from "lucide-react";
 import { WeekBoard } from "@/components/week-board";
+import { useOpenFromLink } from "@/lib/use-open-from-link";
 import { calculateJobCharges } from "@/lib/job-billing";
 import { machinesOf } from "@/lib/job-machines";
 import { Modal } from "@/components/ui/modal";
@@ -288,6 +289,9 @@ export default function SchedulePage() {
     }
   };
 
+
+  // Opened from the setup guide: /schedule?new=1 opens "Schedule a job" once customers and machines have loaded.
+  useOpenFromLink(openCreate, !loading);
 
   // Opened from the phone "Today" card: /schedule?finish=<job id> opens that job's finish form.
   const finishFromLink = useRef(false);

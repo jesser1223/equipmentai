@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { useOpenFromLink } from "@/lib/use-open-from-link";
 import { Archive, ArchiveRestore, History, Pencil, Plus, Search, Trash2, Users, X } from "lucide-react";
 import { RowActions, btn } from "@/components/ui/row-actions";
 import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader } from "@/components/ui/page";
@@ -8,6 +9,7 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Modal } from "@/components/ui/modal";
 
 const emptyForm = { name: "", company: "", email: "", phone: "", address: "", notes: "" };
+
 
 export default function CustomersPage() {
   const [customers, setCustomers] = useState<any[]>([]);
@@ -23,6 +25,7 @@ export default function CustomersPage() {
   const [deleting, setDeleting] = useState(false);
 
   const [formOpen, setFormOpen] = useState(false);
+  useOpenFromLink(useCallback(() => setFormOpen(true), []));
   const [loadError, setLoadError] = useState(false);
   const load = async () => {
     try {

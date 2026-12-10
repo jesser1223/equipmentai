@@ -1,6 +1,7 @@
 "use client";
 
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useOpenFromLink } from "@/lib/use-open-from-link";
 import Link from "next/link";
 import { MachineThumb } from "@/components/machine-thumb";
 import { ExternalLink, FileText, Plus, Search, Trash2, Pencil, Truck } from "lucide-react";
@@ -42,11 +43,13 @@ const serviceStyles: Record<string, string> = {
   "Not configured": "bg-slate-500/15 text-slate-400",
 };
 
+
 export default function EquipmentPage() {
   const [items, setItems] = useState<Equipment[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
   const [modalOpen, setModalOpen] = useState(false);
+  useOpenFromLink(useCallback(() => setModalOpen(true), []));
   const [editing, setEditing] = useState<any>(null);
   const [toast, setToast] = useState("");
 
