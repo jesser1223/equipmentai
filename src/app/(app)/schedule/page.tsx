@@ -9,6 +9,7 @@ import { dateRange } from "@/lib/format";
 import { Pencil, Plus, Trash2, CheckCircle, FileText, MapPin, Truck, List, CalendarDays } from "lucide-react";
 import { WeekBoard } from "@/components/week-board";
 import { useOpenFromLink } from "@/lib/use-open-from-link";
+import { homeArea, parseAddress } from "@/lib/address";
 import { calculateJobCharges } from "@/lib/job-billing";
 import { machinesOf } from "@/lib/job-machines";
 import { Modal } from "@/components/ui/modal";
@@ -31,7 +32,7 @@ export default function SchedulePage() {
     location: "",
     street: "",
     city: "",
-    province: "BC",
+    province: "",
     postalCode: "",
     country: "Canada",
     notes: "",
@@ -44,6 +45,8 @@ export default function SchedulePage() {
     completionNotes: "",
   };
   const [form, setForm] = useState(emptyForm);
+  // The company's own city and province (from Company settings), used as defaults for new jobs.
+  const [home, setHome] = useState({ city: "", province: "", country: "Canada" });
   const [editingId, setEditingId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -81,20 +84,14 @@ export default function SchedulePage() {
 
   const openCreate = () => {
     setEditingId(null);
-    setForm(emptyForm);
+    setForm({ ...emptyForm, province: home.province, country: home.country });
     setError("");
     setShowForm(true);
   };
 
   const splitAddress = (value?: string | null) => {
-    const parts = (value || "").split(",").map((part) => part.trim()).filter(Boolean);
-    return {
-      street: parts[0] || "",
-      city: parts[1] || "",
-      province: parts[2] || "BC",
-      postalCode: parts[3] || "",
-      country: parts[4] || "Canada",
-    };
+    const a = parseAddress(value);
+    return { ...a, province: a.province || (a.street ? "" : home.province), country: a.country || home.country };
   };
 
   const openEdit = (job: any) => {
@@ -139,6 +136,7 @@ export default function SchedulePage() {
       setCustomers(Array.isArray(c) ? c.filter((customer: any) => !customer.archivedAt) : []);
       setEquipment(Array.isArray(e) ? e : []);
       if (s?.taxRate != null) setTaxRate(Number(s.taxRate));
+      setHome(homeArea(s?.address));
     } catch {
       setLoadError(true);
     } finally {
@@ -463,21 +461,21 @@ export default function SchedulePage() {
             <h3 className="text-sm font-semibold">Job Location</h3>
             <p className="text-[11px] text-muted-foreground">Optional. Add a street and city so the job shows on the map.</p>
             <label className="text-xs text-muted-foreground">Street Address</label>
-            <input value={form.street} onChange={(e) => setForm({ ...form, street: e.target.value })} placeholder="123 Main St" className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
+            <input value={form.street} onChange={(e) => setForm({ ...form, street: e.target.value })} placeholder="Street address" className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <div>
                 <label className="text-xs text-muted-foreground">City</label>
-                <input value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} placeholder="Vancouver" className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
+                <input value={form.city} onChange={(e) => setForm({ ...form, city: e.target.value })} placeholder={home.city || "City"} className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
               </div>
               <div>
                 <label className="text-xs text-muted-foreground">Province</label>
-                <input value={form.province} onChange={(e) => setForm({ ...form, province: e.target.value })} placeholder="BC" className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
+                <input value={form.province} onChange={(e) => setForm({ ...form, province: e.target.value })} placeholder={home.province || "ON"} className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
               </div>
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <div>
                 <label className="text-xs text-muted-foreground">Postal Code</label>
-                <input value={form.postalCode} onChange={(e) => setForm({ ...form, postalCode: e.target.value })} placeholder="V6B 1A1" className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
+                <input value={form.postalCode} onChange={(e) => setForm({ ...form, postalCode: e.target.value })} placeholder="Postal code" className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
               </div>
               <div>
                 <label className="text-xs text-muted-foreground">Country</label>
