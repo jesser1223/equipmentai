@@ -2,12 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { MachineThumb, machinePhotoSrc } from "@/components/machine-thumb";
 import { useParams } from "next/navigation";
 import { Modal } from "@/components/ui/modal";
 import { EquipmentForm } from "@/components/equipment-form";
 
 function money(n: number) {
-  return `$${Number(n || 0).toFixed(2)}`;
+  return new Intl.NumberFormat("en-CA", { style: "currency", currency: "CAD" }).format(Number(n || 0));
 }
 
 function Field({ label, value }: { label: string; value: any }) {
@@ -153,20 +154,23 @@ export default function EquipmentProfilePage() {
       <Link href="/equipment" className="text-sm text-accent">← Back to Equipment</Link>
 
       <div className="overflow-hidden rounded-2xl border border-border bg-card">
-        <div className="relative aspect-[16/9] bg-[#111827]">
+        <div className={`relative ${machinePhotoSrc(eq) ? "aspect-[16/9] max-h-[420px] w-full sm:aspect-[21/9]" : "h-44"} bg-[#14161b]`}>
           {eq.photoSource === "upload" ? (
-            <img src={`/api/equipment/${eq.id}/photo`} alt={eq.name} className="absolute inset-0 h-full w-full object-contain" />
+            <img src={`/api/equipment/${eq.id}/photo`} alt={eq.name} className="absolute inset-0 h-full w-full object-cover" />
           ) : eq.photoUrl ? (
             <a href={eq.photoSourceUrl || eq.photoUrl} target="_blank" rel="noreferrer">
-              <img src={eq.photoUrl} alt={eq.name} className="absolute inset-0 h-full w-full object-contain" />
+              <img src={eq.photoUrl} alt={eq.name} className="absolute inset-0 h-full w-full object-cover" />
             </a>
           ) : (
-            <div className="flex h-full items-center justify-center text-sm text-muted-foreground">No equipment photo</div>
+            <div className="absolute right-5 top-5 flex items-center gap-3">
+              <MachineThumb machine={eq} className="h-16 w-16" rounded="rounded-xl" onDark />
+              <button onClick={() => setEditing(true)} className="pointer-events-auto rounded-lg border border-white/20 bg-white/10 px-3 py-2 text-xs font-medium text-white hover:bg-white/20">Add a photo</button>
+            </div>
           )}
-          <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0b0f19] via-[#0b0f19]/20 to-transparent" />
+          {machinePhotoSrc(eq) && <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0c0d10] via-[#0c0d10]/25 to-transparent" />}
           <div className="absolute inset-x-0 bottom-0 flex flex-wrap items-end justify-between gap-3 p-5">
             <div>
-              <div className="mb-2 inline-flex rounded-full border border-white/20 bg-black/40 px-2.5 py-1 text-xs">{eq.status}</div>
+              <div className="mb-2 inline-flex rounded-full border border-white/20 bg-black/40 px-2.5 py-1 text-xs font-medium text-white">{eq.status}</div>
               <h1 className="text-3xl font-semibold text-white">{eq.name}</h1>
               <p className="mt-1 text-sm text-white/80">
                 {[eq.make, eq.model].filter(Boolean).join(" ")}

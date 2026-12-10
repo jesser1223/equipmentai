@@ -2,6 +2,7 @@
 
 import { Fragment, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import { MachineThumb } from "@/components/machine-thumb";
 import { ExternalLink, FileText, Plus, Search, Trash2, Pencil, Truck } from "lucide-react";
 import { RowActions } from "@/components/ui/row-actions";
 import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader, toneOf } from "@/components/ui/page";
@@ -315,12 +316,8 @@ export default function EquipmentPage() {
                   onClick={() => { window.location.href = `/equipment/${eq.id}`; }}
                 >
                   <td className="px-4 py-3 font-medium">
-                    <Link href={`/equipment/${eq.id}`} className="flex items-center gap-2 hover:text-accent">
-                      {eq.photoSource === "upload" ? (
-                        <img src={`/api/equipment/${eq.id}/photo`} alt="" className="h-8 w-10 rounded object-cover" />
-                      ) : eq.photoUrl ? (
-                        <img src={eq.photoUrl} alt="" className="h-8 w-10 rounded object-cover" />
-                      ) : null}
+                    <Link href={`/equipment/${eq.id}`} className="flex items-center gap-3 hover:text-accent">
+                      <MachineThumb machine={eq} className="h-11 w-14" />
                       <span>
                         {eq.name}
                         <span className="mt-0.5 block text-xs font-normal text-muted-foreground">{[eq.unitNumber, eq.category].filter(Boolean).join(" · ")}</span>
