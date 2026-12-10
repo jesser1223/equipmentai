@@ -75,8 +75,8 @@ html:not(.dark) .app-shell {
 }
 /* Yellow is for buttons and highlights; text in the accent colour uses a deeper amber so it stays readable on white. */
 html:not(.dark) .app-shell .text-accent,
-html:not(.dark) .app-shell .hover:text-accent:hover,
-html:not(.dark) .app-shell .group:hover .group-hover:text-accent { color: #8a5300; }
+html:not(.dark) .app-shell [class~="hover:text-accent"]:hover,
+html:not(.dark) .app-shell .group:hover [class~="group-hover:text-accent"] { color: #8a5300; }
 html:not(.dark) .app-shell .text-emerald-400 { color: #047857; }
 html:not(.dark) .app-shell .text-red-400 { color: #dc2626; }
 html:not(.dark) .app-shell .text-amber-400 { color: #c2410c; }
@@ -114,7 +114,7 @@ html:not(.dark) .app-shell .shadow-lg { --tw-shadow-color: rgb(20 22 27 / 0.08);
   color-scheme: dark;
 }
 html:not(.dark) .app-shell .app-sidebar .text-accent,
-html:not(.dark) .app-shell .app-sidebar .hover:text-accent:hover { color: #fbbf24; }
+html:not(.dark) .app-shell .app-sidebar [class~="hover:text-accent"]:hover { color: #fbbf24; }
 
 /* Cards: a hairline shadow so panels sit cleanly on the page. */
 @layer components {
@@ -188,3 +188,7 @@ html:not(.dark) .app-shell .app-sidebar .hover:text-accent:hover { color: #fbbf2
   background: #1e293b;
   color: #f8fafc;
 }
+
+/* Chart series colours (validated for colour-blind separation on each theme's card surface). */
+.app-shell { --series-1: #257de0; --series-2: #f47230; }
+.dark .app-shell { --series-1: #338ced; --series-2: #e76624; }

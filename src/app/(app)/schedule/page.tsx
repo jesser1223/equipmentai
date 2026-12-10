@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Calendar as CalendarIcon } from "lucide-react";
 import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader, StatusBadge } from "@/components/ui/page";
@@ -280,6 +280,19 @@ export default function SchedulePage() {
       window.scrollTo({ top: 0, behavior: "smooth" });
     }
   };
+
+
+  // Opened from the phone "Today" card: /schedule?finish=<job id> opens that job's finish form.
+  const finishFromLink = useRef(false);
+  useEffect(() => {
+    if (loading || finishFromLink.current) return;
+    const id = new URLSearchParams(window.location.search).get("finish");
+    if (!id) return;
+    finishFromLink.current = true;
+    const job = jobs.find((x) => x.id === id && x.status !== "Completed");
+    window.history.replaceState(null, "", "/schedule");
+    if (job) openFinish(job);
+  }, [loading, jobs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="space-y-6">

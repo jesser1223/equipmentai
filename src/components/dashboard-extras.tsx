@@ -1,6 +1,5 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, CheckCircle2, ChevronRight, FileText, Receipt, Truck, Wrench, type LucideIcon } from "lucide-react";
 import { Panel } from "@/components/ui/page";
@@ -13,15 +12,7 @@ const ATTENTION_ICON: Record<string, { icon: LucideIcon; tone: string }> = {
   "draft-invoice": { icon: FileText, tone: "bg-accent/15 text-accent" },
 };
 
-export function DashboardExtras() {
-  const [data, setData] = useState<any>(null);
-
-  useEffect(() => {
-    fetch("/api/dashboard")
-      .then((r) => r.json())
-      .then(setData)
-      .catch(() => {});
-  }, []);
+export function DashboardExtras({ data }: { data: any | null }) {
 
   if (!data) return <div className="h-40 animate-pulse rounded-xl border border-border bg-card" />;
 
@@ -53,7 +44,7 @@ export function DashboardExtras() {
       </Panel>
 
       {data.todayJobs?.length > 0 && (
-        <Panel title="Today" action={<Link href="/schedule" className="font-medium text-accent hover:underline">Schedule</Link>} padded={false}>
+        <div className="hidden sm:block"><Panel title="Today" action={<Link href="/schedule" className="font-medium text-accent hover:underline">Schedule</Link>} padded={false}>
           <ul className="divide-y divide-border">
             {data.todayJobs.map((j: any) => (
               <li key={j.id}>
@@ -66,7 +57,7 @@ export function DashboardExtras() {
               </li>
             ))}
           </ul>
-        </Panel>
+        </Panel></div>
       )}
 
       {data.recentActivity?.length > 0 && (

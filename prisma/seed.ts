@@ -1,5 +1,6 @@
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { createSampleData } from "../src/lib/sample-data";
 
 const prisma = new PrismaClient();
 
@@ -36,58 +37,11 @@ async function main() {
     console.log("Admin account already exists.");
   }
 
-  // Seed sample data under this org if none exists
+  // Seed realistic sample data (the same set the "Try it with sample data" button creates) if the org is empty.
   const equipmentCount = await prisma.equipment.count({ where: { organizationId: org.id } });
   if (equipmentCount === 0) {
-    await prisma.customer.createMany({
-      data: [
-        { name: "John D.", email: "john@example.com", company: "Acme Corp", address: "Los Angeles, CA", organizationId: org.id },
-        { name: "Sarah L.", email: "sarah@example.com", company: "Green Clean", address: "Seattle, WA", organizationId: org.id },
-        { name: "Mike K.", company: "Inspect Pro", address: "Denver, CO", organizationId: org.id },
-      ],
-    });
-
-    await prisma.equipment.createMany({
-      data: [
-        {
-          name: "Fleet Truck",
-          category: "Truck",
-          unitNumber: "AT-7892",
-          status: "In Use",
-          location: "Los Angeles",
-          latitude: 34.0522,
-          longitude: -118.2437,
-          hourlyRate: 85,
-          dailyRate: 450,
-          organizationId: org.id,
-        },
-        {
-          name: "Excavator",
-          category: "Machine",
-          unitNumber: "CAT-450",
-          status: "Available",
-          location: "Seattle",
-          latitude: 47.6062,
-          longitude: -122.3321,
-          hourlyRate: 120,
-          dailyRate: 650,
-          organizationId: org.id,
-        },
-        {
-          name: "Digger",
-          category: "Machine",
-          unitNumber: "DIG-301",
-          status: "Maintenance",
-          location: "Denver",
-          latitude: 39.7392,
-          longitude: -104.9903,
-          hourlyRate: 95,
-          dailyRate: 500,
-          organizationId: org.id,
-        },
-      ],
-    });
-    console.log("Sample equipment and customers seeded.");
+    await createSampleData(prisma, org.id, "America/Toronto");
+    console.log("Sample customers, machines, jobs and invoices seeded.");
   }
 }
 
