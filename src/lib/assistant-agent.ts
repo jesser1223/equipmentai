@@ -10,6 +10,8 @@ import {
 } from "@/lib/assistant-nlu";
 import { calculateJobCharges } from "@/lib/job-billing";
 import { crewOf, jobCrewInclude, labourCharges } from "@/lib/crew";
+import { readEmployee } from "@/lib/employees";
+import { employeeQuestion, mergeEmployee, readEmployeeText, type EmployeeDraft } from "@/lib/employee-nlu";
 import { invoiceTotals } from "@/lib/invoice-calc";
 import { computeServiceStatus } from "@/lib/maintenance";
 import { allocateInvoiceNumber, allocateQuoteNumber } from "@/lib/numbering";
@@ -49,6 +51,7 @@ type Draft = {
   day?: LocalDay;
   time?: string;
   newCustomer?: { name: string; email?: string | null; phone?: string | null };
+  newEmployee?: EmployeeDraft;
   awaiting?: string;
 };
 
@@ -60,7 +63,7 @@ export type AgentContext = {
 
 type Env = { orgId: string; userId: string; conversationId: string; tz: string; now?: Date };
 
-const WRITE_INTENTS = new Set(["create_customer", "create_job", "reschedule_job", "create_quote", "convert_quote", "complete_job", "create_invoice"]);
+const WRITE_INTENTS = new Set(["create_customer", "create_employee", "create_job", "reschedule_job", "create_quote", "convert_quote", "complete_job", "create_invoice"]);
 const ACTION_TTL_MS = 30 * 60 * 1000;
 const OPEN_JOB = { notIn: ["Completed", "Cancelled"] };
 const READ_INTENTS = new Set(["briefing", "outstanding", "maintenance", "availability", "rates", "find_customer", "find_job", "find_equipment"]);
@@ -95,7 +98,7 @@ type Records = Awaited<ReturnType<typeof loadRecords>>;
 
 const DRAFT_NAMES: Record<string, string> = {
   create_job: "booking a job", reschedule_job: "moving a job", create_quote: "a quote", convert_quote: "turning a quote into a job",
-  complete_job: "finishing a job", create_invoice: "an invoice", create_customer: "adding a customer",
+  complete_job: "finishing a job", create_invoice: "an invoice", create_customer: "adding a customer", create_employee: "adding an employee",
 };
 
 const hoursText = (n: number) => `${n} hour${n === 1 ? "" : "s"}`;
@@ -264,7 +267,9 @@ function absorb(env: Env, recs: Records, draft: Draft, message: string, isFollow
     }
   }
 
-  if (!customer.match && !customer.ambiguous && !d.customerId && d.intent !== "create_customer") {
+  if (d.intent === "create_employee") d.newEmployee = mergeEmployee(d.newEmployee, readEmployeeText(message, awaiting));
+
+  if (!customer.match && !customer.ambiguous && !d.customerId && d.intent !== "create_customer" && d.intent !== "create_employee") {
     const typed = mentionedName(message) || (awaiting === "customer" && isFollowUp ? message.trim().replace(/[.!?]+$/, "") : null);
     if (typed) (d as any)._unknownCustomer = typed;
   }
@@ -378,6 +383,31 @@ async function plan(env: Env, recs: Records, ctx: AgentContext, draft: Draft): P
       return propose(env, recs, ctx, draft, "create_customer", { customer: draft.newCustomer }, {
         title: "Add customer", rows,
         note: ctx.parked ? "After this I'll carry on with your earlier request." : "You can add an address and notes on the Customers page.",
+      });
+    }
+
+    case "create_employee": {
+      const e = draft.newEmployee || {};
+      const q = employeeQuestion(e);
+      if (q) return ask(q.field, q.text);
+      const checked = readEmployee({ name: e.name, title: e.title, email: e.email, phone: e.phone, chargeRate: e.included ? (e.chargeRate ?? 0) : e.chargeRate, wage: e.wage, includedByDefault: !!e.included });
+      if (!checked.ok) return { result: { reply: `${checked.error} Tell me again, or add them on the Employees page.`, links: [{ label: "Open Employees", href: "/employees" }] }, context: { ...ctx, draft: stripScratch({ ...draft, awaiting: undefined }) } };
+      const emp = checked.data;
+      const dupe = await prisma.employee.findFirst({ where: { organizationId: env.orgId, active: true, name: { equals: emp.name, mode: "insensitive" } }, select: { name: true } });
+      if (dupe) return { result: { reply: `You already have an employee called ${dupe.name}, so I didn't add a duplicate.`, links: [{ label: "Open Employees", href: "/employees" }] }, context: { ...ctx, draft: undefined } };
+      const money = (n: number) => `${formatMoney(n, recs.currency)}/h`;
+      const rows = [{ label: "Name", value: emp.name }];
+      if (emp.title) rows.push({ label: "Job title", value: emp.title });
+      rows.push({ label: "Charge rate", value: emp.includedByDefault && !emp.chargeRate ? "Not billed (in the machine rate)" : `${money(emp.chargeRate)} billed to customers` });
+      rows.push({ label: "Wage", value: `${money(emp.wage)} (what you pay them)` });
+      if (emp.includedByDefault) rows.push({ label: "On jobs", value: "Usually included in the machine rate" });
+      if (emp.email) rows.push({ label: "Email", value: emp.email });
+      if (emp.phone) rows.push({ label: "Phone", value: emp.phone });
+      return propose(env, recs, ctx, draft, "create_employee", { employee: emp }, {
+        title: "Add employee", rows,
+        note: emp.email
+          ? "After saving, you can invite them to the crew app from the Employees page."
+          : "Add their email on the Employees page later if you want them on the crew app.",
       });
     }
 
@@ -839,6 +869,21 @@ async function execute(env: Env, tool: string, p: any): Promise<{ ok: true; repl
       const c = await prisma.customer.create({ data: { name, email: p.customer.email || null, phone: p.customer.phone || null, organizationId: orgId } });
       return { ok: true, reply: `Added ${c.name} to your customers.`, links: [{ label: "Open Customers", href: "/customers" }], data: { customerId: c.id } };
     }
+    case "create_employee": {
+      const v = readEmployee(p.employee);
+      if (!v.ok) return { ok: false, reply: v.error };
+      const dupe = await prisma.employee.findFirst({ where: { organizationId: orgId, active: true, name: { equals: v.data.name, mode: "insensitive" } } });
+      if (dupe) return { ok: false, reply: `You already have an employee called ${dupe.name}.` };
+      const data = { ...v.data };
+      delete data.active; // a new employee is always active
+      const emp = await prisma.employee.create({ data: { ...data, organizationId: orgId } });
+      return {
+        ok: true,
+        reply: `Added ${emp.name} to your employees. You can now put them on jobs${emp.email ? ", and invite them to the crew app from the Employees page" : ""}.`,
+        links: [{ label: "Open Employees", href: "/employees" }],
+        data: { employeeId: emp.id },
+      };
+    }
     case "create_job": {
       const customer = await prisma.customer.findFirst({ where: { id: p.customerId, organizationId: orgId, archivedAt: null } });
       if (!customer) return { ok: false, reply: "That customer no longer exists or was archived, so nothing was saved." };
@@ -1036,6 +1081,7 @@ function linksFor(tool: string, result: any): LinkOut[] {
   if (result?.invoiceNumber) return [{ label: `Open invoice ${result.invoiceNumber}`, href: "/invoices" }];
   if (tool === "create_quote") return [{ label: "Open Quotes", href: "/quotes" }];
   if (tool === "create_customer") return [{ label: "Open Customers", href: "/customers" }];
+  if (tool === "create_employee") return [{ label: "Open Employees", href: "/employees" }];
   return [{ label: "Open Schedule", href: "/schedule" }];
 }
 
@@ -1176,7 +1222,7 @@ async function maintenanceDue(orgId: string) {
 
 function helpReply(): AgentReply {
   return {
-    reply: "I work from your own customers, machines and saved rates, and I always show you a preview before saving anything. I can:\n• book, move or finish jobs\n• draft quotes and invoices\n• add customers\n• answer questions: what's on, who owes you, overdue invoices, contact details, hour meters, availability, service due, and how the month is going\n\nI don't send emails, record payments or delete anything.",
+    reply: "I work from your own customers, machines and saved rates, and I always show you a preview before saving anything. I can:\n• book, move or finish jobs\n• draft quotes and invoices\n• add customers and employees (with what you charge and pay them)\n• answer questions: what's on, who owes you, overdue invoices, contact details, hour meters, availability, service due, and how the month is going\n\nI don't send emails, record payments or delete anything.",
     options: [
       { label: "What's on today?", message: "What's on today?" },
       { label: "Who owes me money?", message: "Who owes me money?" },

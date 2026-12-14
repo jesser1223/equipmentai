@@ -66,6 +66,7 @@ const INTENT_CUES: Record<string, string[]> = {
   add_attachment: ["add attachment", "new attachment", "attachment to"],
   add_equipment: ["add equipment", "new machine", "add machine", "new equipment"],
   create_customer: ["add customer", "new customer", "add client", "new client"],
+  create_employee: ["add employee", "new employee", "add operator", "new operator", "add labourer", "add worker", "add crew member", "new hire", "hire", "add staff"],
   reschedule_job: ["reschedule", "move", "change it to", "make it friday", "make it monday", "actually make it"],
   convert_quote: ["convert", "turn into a job", "make a job from"],
   create_job: ["job", "book", "schedule", "put down", "booked in", "some work", "work for", "book in"],
@@ -98,6 +99,8 @@ export function detectIntent(raw: string, context: AssistantContext = {}) {
   if (/invoice|bill/.test(text) && /make|create|generate|prepare/.test(text)) scores.create_invoice = (scores.create_invoice || 0) + 3;
   if (/\b(available|free)\b/.test(text) && /\b(machines?|equipment|is|are|which|what)\b/.test(text)) scores.availability = (scores.availability || 0) + 3;
   if (/convert|turn into a job|into a job/.test(text)) scores.convert_quote = (scores.convert_quote || 0) + 5;
+  // "Add a new operator named Mike, charge $65/hr": an employee, even though it mentions rates.
+  if (/\b(add|new|hire|create)\b.*\b(employees?|operators?|labou?rers?|workers?|crew members?|staff|truck drivers?|foreman|mechanics?|helpers?|apprentices?)\b/.test(text) && !/\b(customer|client)s?\b/.test(text)) scores.create_employee = (scores.create_employee || 0) + 6;
   const ranked = Object.entries(scores).filter(([, score]) => score > 0).sort((a, b) => b[1] - a[1]);
   return ranked[0]?.[0] || "unknown";
 }
@@ -108,7 +111,7 @@ function cueMatches(text: string, cue: string) {
 }
 
 function hasStrongNewIntent(text: string) {
-  return /(invoice|quote|job|book|schedule|finish|complete|maintenance|customer|equipment)/.test(text);
+  return /(invoice|quote|job|book|schedule|finish|complete|maintenance|customer|equipment|employee)/.test(text);
 }
 
 export function extractDate(text: string, now = new Date()) {

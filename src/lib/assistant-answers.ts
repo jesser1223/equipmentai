@@ -162,6 +162,7 @@ export async function quickAnswer(kind: QuickKind, env: Env, recs: Recs, message
           "• \"Quote Mike 5 hours on the excavator\"",
           "• \"Finish the driveway job, we worked 6 hours\"",
           "• \"Invoice the Smith job\" · \"Add a customer named Bob Smith\"",
+          "• \"Add employee Mike Doyle, operator, charge $65/hr, pay $32/hr\"",
           "",
           "Questions:",
           "• \"What's on this week?\" · \"Is the excavator free Friday?\"",
