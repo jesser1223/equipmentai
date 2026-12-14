@@ -15,9 +15,11 @@ export async function GET() {
 
   // "notes is empty OR doesn't contain the tag": a plain NOT would also skip records with no notes at all.
   const real = { organizationId, OR: [{ notes: null }, { NOT: { notes: { contains: SAMPLE_TAG } } }] };
-  const [org, machines, customers, jobs, quotes, issued, drafts, finishedNotInvoiced, openJobs, sample] = await Promise.all([
+  const [org, machines, crewCount, crewOnApp, customers, jobs, quotes, issued, drafts, finishedNotInvoiced, openJobs, sample] = await Promise.all([
     prisma.organization.findUnique({ where: { id: organizationId }, select: { name: true, address: true, phone: true, email: true, logoUrl: true, gstNumber: true, paymentTerms: true, taxRate: true } }),
     prisma.equipment.findMany({ where: { ...real, status: { not: "Inactive" } }, select: { id: true, name: true, hourlyRate: true, dailyRate: true }, orderBy: { createdAt: "asc" } }),
+    prisma.employee.count({ where: { ...real, active: true } }),
+    prisma.employee.count({ where: { ...real, active: true, userId: { not: null } } }),
     prisma.customer.count({ where: { ...real, archivedAt: null } }),
     prisma.job.count({ where: real }),
     prisma.quote.count({ where: real }),
@@ -36,6 +38,7 @@ export async function GET() {
     },
     // A machine needs an hourly rate to be billed (jobs are invoiced by the hour).
     machines: { count: machines.length, missingRate: machines.filter((m) => !(m.hourlyRate > 0)).map((m) => ({ id: m.id, name: m.name })) },
+    crew: { count: crewCount, onApp: crewOnApp },
     customers, jobs, quotes,
     invoices: { issued, drafts },
     finishedNotInvoiced, openJobs,

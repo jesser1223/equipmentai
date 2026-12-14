@@ -204,6 +204,8 @@ export default function EmployeesPage() {
         )}
       </section>
 
+      <CrewAppHelp onCrewApp={employees.filter((e) => e.login === "active").length} />
+
       <Modal open={formOpen} onClose={() => setFormOpen(false)} title={editing ? `Edit ${editing.name}` : "Add employee"}>
         <form onSubmit={save} className="space-y-4">
           {error && <Notice message={error} tone="error" />}
@@ -301,5 +303,57 @@ export default function EmployeesPage() {
         onClose={() => setToRevoke(null)}
       />
     </div>
+  );
+}
+
+/** Where the crew app is and how people get on it: the owner never sees it themselves, so spell it out. */
+function CrewAppHelp({ onCrewApp }: { onCrewApp: number }) {
+  const [address, setAddress] = useState("");
+  const [copied, setCopied] = useState(false);
+  // eslint-disable-next-line react-hooks/set-state-in-effect
+  useEffect(() => setAddress(`${window.location.host}/login`), []);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(`https://${address}`);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {}
+  };
+  const steps = [
+    ["Add their email", "Edit the person and put in the email they’ll sign in with."],
+    ["Send the invite", "Click Invite, then “Get a link to text them” and text it to their phone."],
+    ["They pick a password", "They open the link, choose a password and land on their jobs. Tell them to add it to their home screen."],
+  ];
+  return (
+    <section className="rounded-xl border border-border bg-card p-4 sm:p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex items-start gap-3">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-accent/15 text-accent"><Smartphone className="h-5 w-5" /></span>
+          <div>
+            <h2 className="font-semibold">The crew app</h2>
+            <p className="mt-0.5 max-w-2xl text-sm text-muted-foreground">
+              Your crew sign in on their phone at <span className="font-medium text-foreground">{address || "your EquipmentAI address /login"}</span> with
+              their own email. They see only their own jobs (where, when, which machine, the customer’s number and directions) and log
+              their hours, which fill in when you finish the job. They never see prices, invoices or your other customers.
+              {onCrewApp > 0 && <> <span className="font-medium text-foreground">{onCrewApp} {onCrewApp === 1 ? "person is" : "people are"} on it.</span></>}
+            </p>
+          </div>
+        </div>
+        <button onClick={copy} disabled={!address} className={`${btn.secondary} shrink-0`}>
+          {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />} {copied ? "Copied" : "Copy the sign-in address"}
+        </button>
+      </div>
+      <ol className="mt-4 grid gap-2.5 sm:grid-cols-3">
+        {steps.map(([title, text], i) => (
+          <li key={title} className="rounded-lg border border-border p-3">
+            <div className="flex items-center gap-2 text-sm font-medium">
+              <span className="flex h-5 w-5 items-center justify-center rounded-full bg-foreground/[0.07] text-[11px] font-semibold">{i + 1}</span>
+              {title}
+            </div>
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{text}</p>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }

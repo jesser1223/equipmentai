@@ -7,6 +7,8 @@ import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { nextStep, setupSteps, type SetupStatus } from "@/lib/setup";
 
 const HIDE_KEY = "setup-guide-hidden";
+/** A one-person company said "just me" to the crew step. */
+const CREW_SKIP_KEY = "setup-crew-skipped";
 /** The guide tells the header button whether it's hidden and how far along setup is; the button asks it to come back. */
 const STATE_EVENT = "setup-guide-state";
 const SHOW_EVENT = "setup-guide-show";
@@ -36,12 +38,13 @@ export function SetupGuideButton() {
 }
 
 /**
- * First-day guide: five cards in a row. Every step is checked against the company's real records
+ * First-day guide: six cards. Every step is checked against the company's real records
  * (sample data never counts), and its link opens the right form directly.
  */
 export function GettingStarted() {
   const [status, setStatus] = useState<SetupStatus | null>(null);
   const [hidden, setHidden] = useState(false);
+  const [crewSkipped, setCrewSkipped] = useState(false);
   const [busy, setBusy] = useState<"" | "add" | "remove">("");
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [error, setError] = useState("");
@@ -57,6 +60,7 @@ export function GettingStarted() {
     // Also honours "don't show again" from the version before this one.
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setHidden(localStorage.getItem(HIDE_KEY) === "1" || localStorage.getItem("setup-guide-view") === "hidden");
+    setCrewSkipped(localStorage.getItem(CREW_SKIP_KEY) === "1");
     load();
     // Coming back from Settings or another tab: refresh the ticks.
     const onFocus = () => document.visibilityState === "visible" && load();
@@ -79,14 +83,14 @@ export function GettingStarted() {
   // Keep the header button in step: hidden or not, and how many steps are done.
   useEffect(() => {
     if (!status) return;
-    const steps = setupSteps(status);
+    const steps = setupSteps({ ...status, crewSkipped });
     const done = steps.filter((s) => s.done).length;
     const detail: GuideState = { hidden, done, total: steps.length, finished: done === steps.length };
     const send = () => window.dispatchEvent(new CustomEvent(STATE_EVENT, { detail }));
     send();
     window.addEventListener("setup-guide-ask", send);
     return () => window.removeEventListener("setup-guide-ask", send);
-  }, [status, hidden]);
+  }, [status, hidden, crewSkipped]);
 
   const sample = async (kind: "add" | "remove") => {
     setBusy(kind);
@@ -102,7 +106,7 @@ export function GettingStarted() {
   };
 
   if (!status) return null;
-  const steps = setupSteps(status);
+  const steps = setupSteps({ ...status, crewSkipped });
   const done = steps.filter((s) => s.done).length;
   const next = nextStep(steps);
 
@@ -165,7 +169,7 @@ export function GettingStarted() {
           <div className="h-full rounded-full bg-accent transition-all duration-500" style={{ width: `${(done / steps.length) * 100}%` }} />
         </div>
 
-        <ol className="mt-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+        <ol className="mt-4 grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
           {steps.map((s, i) => {
             const isNext = s.id === next.id;
             return (
@@ -191,9 +195,20 @@ export function GettingStarted() {
                   {!s.done && s.missing && <> Missing: {s.missing.join(", ")}.</>}
                 </p>
                 {!s.done && (
-                  <Link href={s.action.href} className="mt-auto inline-block pt-2.5 text-xs font-semibold text-accent hover:underline">
-                    {s.action.label} →
-                  </Link>
+                  <div className="mt-auto flex flex-wrap items-center gap-x-3 pt-2.5">
+                    <Link href={s.action.href} className="text-xs font-semibold text-accent hover:underline">
+                      {s.action.label} →
+                    </Link>
+                    {s.skippable && (
+                      <button
+                        onClick={() => { localStorage.setItem(CREW_SKIP_KEY, "1"); setCrewSkipped(true); }}
+                        className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+                        title="No employees? Skip this step. You can add people any time from Employees."
+                      >
+                        Just me
+                      </button>
+                    )}
+                  </div>
                 )}
               </li>
             );

@@ -6,6 +6,10 @@
 export type SetupStatus = {
   company: { name: boolean; address: boolean; phone: boolean; email: boolean; logo: boolean; gstNumber: boolean; paymentTerms: boolean; taxRate: number };
   machines: { count: number; missingRate: { id: string; name: string }[] };
+  /** Active employees (not sample data), and how many have been invited to the crew app. */
+  crew: { count: number; onApp: number };
+  /** One-person outfit: they said "just me" on the guide (kept on this device). */
+  crewSkipped?: boolean;
   customers: number;
   jobs: number;
   quotes: number;
@@ -17,7 +21,7 @@ export type SetupStatus = {
 
 export type SetupLink = { label: string; href: string };
 export type SetupStep = {
-  id: "company" | "machines" | "customer" | "job" | "invoice";
+  id: "company" | "machines" | "crew" | "customer" | "job" | "invoice";
   title: string;
   done: boolean;
   /** One short line: what to do now, or what's done. */
@@ -25,6 +29,8 @@ export type SetupStep = {
   /** What's still missing (company details only). */
   missing?: string[];
   action: SetupLink;
+  /** The step can be skipped (crew: a one-person company). */
+  skippable?: boolean;
 };
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -67,6 +73,18 @@ export function setupSteps(s: SetupStatus): SetupStep[] {
       action: s.machines.count > 0 && unpriced[0]
         ? { label: "Set the rate", href: `/equipment/${unpriced[0].id}` }
         : { label: "Add a machine", href: "/equipment?new=1" },
+    },
+    {
+      id: "crew",
+      title: "Add your crew",
+      done: s.crew.count > 0 || !!s.crewSkipped,
+      detail: s.crew.count > 0
+        ? `${s.crew.count} ${s.crew.count === 1 ? "person" : "people"}${s.crew.onApp ? `, ${s.crew.onApp} invited to the crew app` : ""}.`
+        : s.crewSkipped
+          ? "Just you for now."
+          : "What you bill and pay per hour. They can log hours on their phone.",
+      action: { label: "Add someone", href: "/employees?new=1" },
+      skippable: s.crew.count === 0,
     },
     {
       id: "customer",
