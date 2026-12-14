@@ -72,7 +72,7 @@ export default function SchedulePage() {
     completionNotes: "",
     machineHours: {} as Record<string, string>,
     attachments: [] as { id: string; name: string; rate: number; hours: string; used: boolean }[],
-    crew: [] as (CrewMember & { hoursText: string; logged: boolean })[],
+    crew: [] as (CrewMember & { hoursText: string; logged: boolean; note: string })[],
   });
   const [completing, setCompleting] = useState(false);
   const [completeError, setCompleteError] = useState("");
@@ -292,7 +292,10 @@ export default function SchedulePage() {
       machineHours: {},
       attachments: atts,
       // Hours the crew logged themselves in the crew app are filled in, ready to check.
-      crew: crewOf(j).map((c) => ({ ...c, hoursText: c.hours != null ? String(c.hours) : "", logged: (j.crew || []).some((x: any) => x.employeeId === c.employeeId && x.hoursLoggedAt) })),
+      crew: crewOf(j).map((c) => {
+        const row = (j.crew || []).find((x: any) => x.employeeId === c.employeeId);
+        return { ...c, hoursText: c.hours != null ? String(c.hours) : "", logged: !!row?.hoursLoggedAt, note: row?.crewNote || "" };
+      }),
     });
     setToComplete(j);
   };
@@ -424,7 +427,10 @@ export default function SchedulePage() {
                           <span className="text-warning">No machine assigned</span>
                         )}
                         {(j.crew || []).length > 0 && (
-                          <span className="inline-flex items-center gap-1"><HardHat className="h-3.5 w-3.5" />{j.crew.map((c: any) => c.employee?.name).join(", ")}</span>
+                          <span className="inline-flex items-center gap-1" title={j.status !== "Completed" && j.crew.some((c: any) => c.hoursLoggedAt) ? "Hours logged by the crew on their phone. They fill in when you finish the job." : undefined}>
+                            <HardHat className="h-3.5 w-3.5" />
+                            {j.crew.map((c: any) => c.employee?.name + (j.status !== "Completed" && c.hoursLoggedAt && c.hours != null ? ` (${c.hours} h logged)` : "")).join(", ")}
+                          </span>
                         )}
                         {j.location && <span className="inline-flex min-w-0 items-center gap-1"><MapPin className="h-3.5 w-3.5 shrink-0" /><span className="truncate">{j.location}</span></span>}
                       </div>
@@ -711,6 +717,7 @@ export default function SchedulePage() {
                         {c.included ? "In machine rate (not billed)" : c.chargeRate > 0 ? `$${c.chargeRate}/hour billed` : <span className="text-amber-400">No charge rate set</span>}
                         {c.logged && <span className="ml-1 inline-flex items-center gap-0.5 text-accent"><Smartphone className="h-3 w-3" /> logged by {c.name.split(" ")[0]}</span>}
                       </div>
+                      {c.note && <div className="mt-0.5 text-[11px] italic text-muted">&ldquo;{c.note}&rdquo;</div>}
                     </div>
                     <label className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground" title="Their time is already in the machine's hourly rate">
                       <input type="checkbox" checked={c.included} onChange={(e) => {
