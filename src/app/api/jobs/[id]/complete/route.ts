@@ -5,6 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { validateHourMeterUpdate } from "@/lib/maintenance";
 import { meterAdditions } from "@/lib/job-machines";
 import { parseDay, requestTimeZone } from "@/lib/dates";
+import { jobCrewInclude } from "@/lib/crew";
+import { jobDays, saveCrewHours } from "@/lib/crew-db";
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const session = await auth();
@@ -70,14 +72,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
   }
 
   const completedAt = body.completedAt ? new Date(body.completedAt) : new Date();
+  const endDate = parseDay(body.endDate, requestTimeZone(req), job.endDate) ?? job.endDate;
 
+  let crewError: string | null = null;
   const updated = await prisma.$transaction(async (tx) => {
+    // Each crew member's hours: [{ employeeId, hours, included }].
+    crewError = await saveCrewHours(tx, id, body.crew, jobDays(job.startDate, endDate));
+    if (crewError) throw new Error("crew");
     const j = await tx.job.update({
       where: { id },
       data: {
         status: "Completed",
         completedAt,
-        endDate: parseDay(body.endDate, requestTimeZone(req), job.endDate) ?? job.endDate,
+        endDate,
         actualHours,
         actualAttachmentHours: actualAttachmentHours ?? (attachments.reduce((s, a) => s + a.hours, 0) || null),
         drivingHours,
@@ -86,14 +93,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         completionNotes: body.completionNotes || null,
         attachmentUsage: attachments.length ? attachments : body.attachments === undefined ? (job.attachmentUsage ?? undefined) : [],
       },
-      include: { customer: true, equipment: true, invoice: true, machines: { include: { equipment: true } } },
+      include: { customer: true, equipment: true, invoice: true, machines: { include: { equipment: true } }, ...jobCrewInclude },
     });
     for (const [equipmentId, hours] of Object.entries(extraHours)) {
       await tx.jobMachine.update({ where: { jobId_equipmentId: { jobId: id, equipmentId } }, data: { hours } });
     }
     for (const u of updates) await tx.equipment.update({ where: { id: u.id }, data: { hourMeter: u.hourMeter } });
     return j;
-  });
+  }).catch((e) => { if (crewError) return null; throw e; });
+  if (!updated) return NextResponse.json({ error: crewError }, { status: 400 });
 
   return NextResponse.json(updated);
 }

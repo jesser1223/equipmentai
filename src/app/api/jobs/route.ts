@@ -4,6 +4,8 @@ import { blockedOrganizationResponse } from "@/lib/access-guard";
 import { prisma } from "@/lib/prisma";
 import { findMachineConflict, requestedMachineIds } from "@/lib/job-machines";
 import { parseDay, requestTimeZone } from "@/lib/dates";
+import { jobCrewInclude } from "@/lib/crew";
+import { saveJobCrew } from "@/lib/crew-db";
 
 export async function GET() {
   const session = await auth();
@@ -19,6 +21,7 @@ export async function GET() {
       equipment: true,
       machines: { include: { equipment: true }, orderBy: { createdAt: "asc" } },
       invoice: { select: { id: true, number: true, status: true } },
+      ...jobCrewInclude,
     },
     orderBy: { startDate: "asc" },
   });
@@ -57,7 +60,9 @@ export async function POST(req: Request) {
   }
 
   const [main, ...extras] = ordered;
-  const job = await prisma.job.create({
+  let crewError: string | null = null;
+  const job = await prisma.$transaction(async (tx) => {
+  const created = await tx.job.create({
     data: {
       title,
       organizationId: orgId,
@@ -74,6 +79,11 @@ export async function POST(req: Request) {
     },
     include: { customer: true, equipment: true, machines: { include: { equipment: true } } },
   });
+    crewError = await saveJobCrew(tx, orgId, created.id, body.crew);
+    if (crewError) throw new Error("crew");
+    return created;
+  }).catch((e) => { if (crewError) return null; throw e; });
+  if (!job) return NextResponse.json({ error: crewError }, { status: 400 });
 
   return NextResponse.json(job);
 }

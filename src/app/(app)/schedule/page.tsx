@@ -6,12 +6,14 @@ import { Calendar as CalendarIcon } from "lucide-react";
 import { EmptyState, ErrorState, LoadingRows, Notice, PageHeader, StatusBadge } from "@/components/ui/page";
 import { RowActions, btn } from "@/components/ui/row-actions";
 import { dateRange } from "@/lib/format";
-import { Pencil, Plus, Trash2, CheckCircle, FileText, MapPin, Truck, List, CalendarDays } from "lucide-react";
+import { Pencil, Plus, Trash2, CheckCircle, FileText, MapPin, Truck, List, CalendarDays, HardHat, Smartphone } from "lucide-react";
+import Link from "next/link";
 import { WeekBoard } from "@/components/week-board";
 import { useOpenFromLink } from "@/lib/use-open-from-link";
 import { homeArea, parseAddress } from "@/lib/address";
 import { calculateJobCharges } from "@/lib/job-billing";
 import { machinesOf } from "@/lib/job-machines";
+import { crewOf, jobProfit, labourCharges, labourCost, type CrewMember } from "@/lib/crew";
 import { Modal } from "@/components/ui/modal";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 
@@ -19,6 +21,7 @@ export default function SchedulePage() {
   const [jobs, setJobs] = useState<any[]>([]);
   const [customers, setCustomers] = useState<any[]>([]);
   const [equipment, setEquipment] = useState<any[]>([]);
+  const [employees, setEmployees] = useState<any[]>([]);
   const [taxRate, setTaxRate] = useState(0.05);
   const [showForm, setShowForm] = useState(false);
   const emptyForm = {
@@ -27,6 +30,8 @@ export default function SchedulePage() {
     customerId: "",
     equipmentIds: [""] as string[],
     machineHours: {} as Record<string, string>,
+    crew: [] as { employeeId: string; included: boolean }[],
+    crewHours: {} as Record<string, string>,
     startDate: "",
     endDate: "",
     location: "",
@@ -67,6 +72,7 @@ export default function SchedulePage() {
     completionNotes: "",
     machineHours: {} as Record<string, string>,
     attachments: [] as { id: string; name: string; rate: number; hours: string; used: boolean }[],
+    crew: [] as (CrewMember & { hoursText: string; logged: boolean })[],
   });
   const [completing, setCompleting] = useState(false);
   const [completeError, setCompleteError] = useState("");
@@ -102,6 +108,8 @@ export default function SchedulePage() {
       customerId: job.customerId || "",
       equipmentIds: [job.equipmentId || "", ...(job.machines || []).map((m: any) => m.equipmentId)],
       machineHours: Object.fromEntries((job.machines || []).map((m: any) => [m.equipmentId, m.hours != null ? String(m.hours) : ""])),
+      crew: (job.crew || []).map((c: any) => ({ employeeId: c.employeeId, included: c.included })),
+      crewHours: Object.fromEntries((job.crew || []).map((c: any) => [c.employeeId, c.hours != null ? String(c.hours) : ""])),
       startDate: toDateInput(job.startDate),
       endDate: toDateInput(job.endDate),
       location: job.location || "",
@@ -125,12 +133,14 @@ export default function SchedulePage() {
   const [notice, setNotice] = useState<{ message: string; tone: "success" | "error" } | null>(null);
   const load = async () => {
     try {
-      const [j, c, e, s] = await Promise.all([
+      const [j, c, e, s, emp] = await Promise.all([
         fetch("/api/jobs").then((r) => r.json()),
         fetch("/api/customers").then((r) => r.json()),
         fetch("/api/equipment").then((r) => r.json()),
         fetch("/api/settings").then((r) => r.json()).catch(() => ({})),
+        fetch("/api/employees").then((r) => r.json()).catch(() => []),
       ]);
+      setEmployees(Array.isArray(emp) ? emp : []);
       setLoadError(!Array.isArray(j));
       setJobs(Array.isArray(j) ? j : []);
       setCustomers(Array.isArray(c) ? c.filter((customer: any) => !customer.archivedAt) : []);
@@ -178,6 +188,7 @@ export default function SchedulePage() {
         location,
         equipmentIds,
         machineHours: editingJob?.status === "Completed" ? form.machineHours : undefined,
+        crewHours: editingJob?.status === "Completed" ? form.crew.map((c) => ({ employeeId: c.employeeId, hours: form.crewHours[c.employeeId] ?? "" })) : undefined,
       }),
     });
     setSaving(false);
@@ -208,6 +219,13 @@ export default function SchedulePage() {
         return;
       }
     }
+    for (const c of completeForm.crew) {
+      const h = Number(c.hoursText);
+      if (c.hoursText === "" || isNaN(h) || h < 0) {
+        setCompleteError(`Enter ${c.name}'s hours (0 if they didn't work).`);
+        return;
+      }
+    }
     const usedAtts = completeForm.attachments.filter(a => a.used);
     const attHours = usedAtts.reduce((sum, a) => sum + (Number(a.hours) || 0), 0);
     const attSummary = usedAtts.map(a => `${a.name}: ${a.hours || 0} hrs`).join("; ");
@@ -228,6 +246,7 @@ export default function SchedulePage() {
           completionNotes: notes || null,
           attachments: usedAtts.map(a => ({ id: a.id, name: a.name, rate: a.rate, hours: Number(a.hours) || 0 })),
           machines: extras.map((m) => ({ equipmentId: m.equipmentId, hours: Number(completeForm.machineHours[m.equipmentId]) || 0 })),
+          crew: completeForm.crew.map((c) => ({ employeeId: c.employeeId, hours: Number(c.hoursText) || 0, included: c.included })),
         }),
       });
       const data = await res.json();
@@ -236,7 +255,7 @@ export default function SchedulePage() {
         return;
       }
       setToComplete(null);
-      setCompleteForm({ actualHours: "", actualAttachmentHours: "", drivingHours: "", fuelLiters: "", fuelCost: "", completionNotes: "", machineHours: {}, attachments: [] });
+      setCompleteForm({ actualHours: "", actualAttachmentHours: "", drivingHours: "", fuelLiters: "", fuelCost: "", completionNotes: "", machineHours: {}, attachments: [], crew: [] });
       load();
     } catch {
       setCompleteError("Network error");
@@ -272,6 +291,8 @@ export default function SchedulePage() {
       completionNotes: "",
       machineHours: {},
       attachments: atts,
+      // Hours the crew logged themselves in the crew app are filled in, ready to check.
+      crew: crewOf(j).map((c) => ({ ...c, hoursText: c.hours != null ? String(c.hours) : "", logged: (j.crew || []).some((x: any) => x.employeeId === c.employeeId && x.hoursLoggedAt) })),
     });
     setToComplete(j);
   };
@@ -401,6 +422,9 @@ export default function SchedulePage() {
                           <span className="inline-flex items-center gap-1"><Truck className="h-3.5 w-3.5" />{machines.map((m) => m.name).join(", ")}</span>
                         ) : (
                           <span className="text-warning">No machine assigned</span>
+                        )}
+                        {(j.crew || []).length > 0 && (
+                          <span className="inline-flex items-center gap-1"><HardHat className="h-3.5 w-3.5" />{j.crew.map((c: any) => c.employee?.name).join(", ")}</span>
                         )}
                         {j.location && <span className="inline-flex min-w-0 items-center gap-1"><MapPin className="h-3.5 w-3.5 shrink-0" /><span className="truncate">{j.location}</span></span>}
                       </div>
@@ -544,6 +568,53 @@ export default function SchedulePage() {
           </section>
 
           <section className="space-y-2">
+            <h3 className="text-sm font-semibold">Crew</h3>
+            {employees.length === 0 ? (
+              <p className="text-xs text-muted-foreground">
+                No employees yet. <Link href="/employees?new=1" className="font-medium text-accent hover:underline">Add your crew</Link> to put people on jobs and bill their hours.
+              </p>
+            ) : (
+              <>
+                {form.crew.length === 0 && <p className="text-xs text-muted-foreground">Nobody on this job yet.</p>}
+                {form.crew.map((c) => {
+                  const e = employees.find((x) => x.id === c.employeeId);
+                  return (
+                    <div key={c.employeeId} className="flex items-center gap-3 rounded border border-border px-3 py-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium">{e?.name || "Employee"}</div>
+                        <div className="text-[11px] text-muted-foreground">{[e?.title, e?.chargeRate ? `$${e.chargeRate}/hr billed` : "no charge rate"].filter(Boolean).join(" · ")}</div>
+                      </div>
+                      <label className="flex shrink-0 items-center gap-1.5 text-xs" title="Their time is already in the machine's hourly rate, so it isn't billed separately">
+                        <input type="checkbox" checked={c.included} onChange={(ev) => setForm({ ...form, crew: form.crew.map((x) => x.employeeId === c.employeeId ? { ...x, included: ev.target.checked } : x) })} />
+                        In machine rate
+                      </label>
+                      <button type="button" onClick={() => setForm({ ...form, crew: form.crew.filter((x) => x.employeeId !== c.employeeId) })} className="rounded p-1 text-muted-foreground hover:text-danger" aria-label={`Take ${e?.name || "them"} off this job`} title="Take off this job">
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  );
+                })}
+                {employees.some((e) => e.active && !form.crew.some((c) => c.employeeId === e.id)) && (
+                  <select
+                    value=""
+                    onChange={(ev) => {
+                      const e = employees.find((x) => x.id === ev.target.value);
+                      if (e) setForm({ ...form, crew: [...form.crew, { employeeId: e.id, included: !!e.includedByDefault }] });
+                    }}
+                    className="w-full rounded border border-dashed border-border bg-background px-3 py-2 text-sm text-muted"
+                    aria-label="Add someone to the crew"
+                  >
+                    <option value="">+ Add someone to the crew</option>
+                    {employees.filter((e) => e.active && !form.crew.some((c) => c.employeeId === e.id)).map((e) => (
+                      <option key={e.id} value={e.id}>{e.name}{e.title ? ` (${e.title})` : ""}</option>
+                    ))}
+                  </select>
+                )}
+              </>
+            )}
+          </section>
+
+          <section className="space-y-2">
             <h3 className="text-sm font-semibold">Notes</h3>
             <textarea value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} className="w-full rounded border border-border bg-background px-3 py-2 text-sm" rows={2} placeholder="Access instructions, timing notes…" />
           </section>
@@ -561,6 +632,12 @@ export default function SchedulePage() {
                   <div key={mid}>
                     <label className="text-xs text-muted-foreground">{equipment.find((eq) => eq.id === mid)?.name || "Machine"} hours</label>
                     <input type="number" step="0.1" min="0" value={form.machineHours[mid] ?? ""} onChange={(e) => setForm({ ...form, machineHours: { ...form.machineHours, [mid]: e.target.value } })} className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
+                  </div>
+                ))}
+                {form.crew.filter((c) => editingJob?.crew?.some((x: any) => x.employeeId === c.employeeId)).map((c) => (
+                  <div key={c.employeeId}>
+                    <label className="text-xs text-muted-foreground">{employees.find((e) => e.id === c.employeeId)?.name || "Crew"} hours</label>
+                    <input type="number" step="0.25" min="0" value={form.crewHours[c.employeeId] ?? ""} onChange={(e) => setForm({ ...form, crewHours: { ...form.crewHours, [c.employeeId]: e.target.value } })} className="w-full rounded border border-border bg-background px-3 py-2 text-sm" />
                   </div>
                 ))}
                 <div>
@@ -622,6 +699,38 @@ export default function SchedulePage() {
             </div>
           ))}
 
+          {completeForm.crew.length > 0 && (
+            <div>
+              <div className="mb-1 text-xs font-medium text-muted-foreground">Crew hours *</div>
+              <div className="space-y-2">
+                {completeForm.crew.map((c, i) => (
+                  <div key={c.employeeId} className="flex items-center gap-2">
+                    <div className="min-w-0 flex-1 text-sm">
+                      {c.name}
+                      <div className="text-[11px] text-muted-foreground">
+                        {c.included ? "In machine rate (not billed)" : c.chargeRate > 0 ? `$${c.chargeRate}/hour billed` : <span className="text-amber-400">No charge rate set</span>}
+                        {c.logged && <span className="ml-1 inline-flex items-center gap-0.5 text-accent"><Smartphone className="h-3 w-3" /> logged by {c.name.split(" ")[0]}</span>}
+                      </div>
+                    </div>
+                    <label className="flex shrink-0 items-center gap-1 text-[11px] text-muted-foreground" title="Their time is already in the machine's hourly rate">
+                      <input type="checkbox" checked={c.included} onChange={(e) => {
+                        const next = [...completeForm.crew];
+                        next[i] = { ...c, included: e.target.checked };
+                        setCompleteForm({ ...completeForm, crew: next });
+                      }} />
+                      In rate
+                    </label>
+                    <input type="number" step="0.25" min="0" placeholder="hrs" aria-label={`${c.name}'s hours`} value={c.hoursText} onChange={(e) => {
+                      const next = [...completeForm.crew];
+                      next[i] = { ...c, hoursText: e.target.value };
+                      setCompleteForm({ ...completeForm, crew: next });
+                    }} className="w-20 rounded border border-border bg-background px-2 py-1 text-sm" />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {completeForm.attachments.length > 0 && (
             <div>
               <div className="mb-1 text-xs font-medium text-muted-foreground">Attachments used</div>
@@ -672,6 +781,7 @@ export default function SchedulePage() {
             <div className="mb-2 text-xs font-medium text-muted-foreground">Estimated charges</div>
             {(() => {
               const ms = toComplete ? machinesOf(toComplete) : [];
+              const crewNow: CrewMember[] = completeForm.crew.map((c) => ({ ...c, hours: Number(c.hoursText) || 0 }));
               const main = ms.find((m) => m.primary);
               const calc = calculateJobCharges({
                 equipmentName: main?.name,
@@ -684,9 +794,12 @@ export default function SchedulePage() {
                 attachments: completeForm.attachments.filter(a => a.used).map(a => ({
                   id: a.id, name: a.name, rate: a.rate, hours: Number(a.hours) || 0,
                 })),
+                labour: labourCharges(crewNow).labour,
                 fuelCost: Number(completeForm.fuelCost) || 0,
                 taxRate,
               });
+              const wages = labourCost(crewNow);
+              const profit = jobProfit(calc.subtotal, crewNow, Number(completeForm.fuelCost) || 0);
               return (
                 <div className="space-y-1 text-xs">
                   {calc.lines.map((l, i) => (
@@ -696,6 +809,13 @@ export default function SchedulePage() {
                   <div className="flex justify-between"><span>GST ({(taxRate * 100).toFixed(0)}%)</span><span>${calc.taxAmount.toFixed(2)}</span></div>
                   <div className="flex justify-between font-semibold text-sm"><span>Estimated total</span><span>${calc.total.toFixed(2)} CAD</span></div>
                   {calc.missing.length > 0 && <div className="mt-1 text-amber-400">Missing rate: {calc.missing.join(", ")}</div>}
+                  {completeForm.crew.length > 0 && (
+                    <div className="mt-2 space-y-1 border-t border-border pt-2">
+                      <div className="flex justify-between text-muted-foreground"><span>Crew wages (your cost)</span><span>−${wages.toFixed(2)}</span></div>
+                      {Number(completeForm.fuelCost) > 0 && <div className="flex justify-between text-muted-foreground"><span>Fuel (your cost)</span><span>−${(Number(completeForm.fuelCost) || 0).toFixed(2)}</span></div>}
+                      {profit != null && <div className={`flex justify-between font-semibold ${profit < 0 ? "text-danger" : "text-success"}`}><span>Estimated profit (before tax)</span><span>${profit.toFixed(2)}</span></div>}
+                    </div>
+                  )}
                   <div className="mt-1 text-[10px] text-muted-foreground">Estimate only. Invoice stays Draft until reviewed.</div>
                 </div>
               );

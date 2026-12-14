@@ -8,6 +8,7 @@ import { Suspense } from "react";
 function ResetForm() {
   const params = useSearchParams();
   const token = params.get("token") || "";
+  const invite = params.get("invite") === "1";
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState("");
@@ -37,13 +38,13 @@ function ResetForm() {
   };
 
   if (!token) {
-    return <p className="text-sm text-danger">Reset link is invalid or expired.</p>;
+    return <p className="text-sm text-danger">{invite ? "This invite link is invalid or expired. Ask your employer to send a new one." : "Reset link is invalid or expired."}</p>;
   }
 
   if (done) {
     return (
       <div className="rounded-lg bg-emerald-500/15 px-4 py-3 text-sm text-emerald-400">
-        Password updated. You can now sign in.
+        {invite ? "You're all set. Sign in with your email and new password." : "Password updated. You can now sign in."}
         <div className="mt-4">
           <Link href="/login" className="text-accent hover:underline">Sign in</Link>
         </div>
@@ -64,9 +65,19 @@ function ResetForm() {
       </div>
       <p className="text-xs text-muted-foreground">At least 8 characters, including a letter and a number.</p>
       <button disabled={loading} className="w-full rounded-lg bg-accent py-2.5 text-sm font-medium text-accent-foreground disabled:opacity-50">
-        {loading ? "Saving…" : "Set new password"}
+        {loading ? "Saving…" : invite ? "Create my login" : "Set new password"}
       </button>
     </form>
+  );
+}
+
+function Heading() {
+  const invite = useSearchParams().get("invite") === "1";
+  return (
+    <>
+      <h1 className="mb-2 text-2xl font-semibold">{invite ? "Set up your crew login" : "Set a new password"}</h1>
+      <p className="mb-6 text-sm text-muted-foreground">{invite ? "Choose a password. You'll use it with your email to see your jobs and log your hours." : "Choose a new password for your account."}</p>
+    </>
   );
 }
 
@@ -74,9 +85,8 @@ export default function ResetPasswordPage() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="w-full max-w-md rounded-2xl border border-border bg-card p-8 shadow-xl">
-        <h1 className="mb-2 text-2xl font-semibold">Set a new password</h1>
-        <p className="mb-6 text-sm text-muted-foreground">Choose a new password for your account.</p>
         <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
+          <Heading />
           <ResetForm />
         </Suspense>
       </div>

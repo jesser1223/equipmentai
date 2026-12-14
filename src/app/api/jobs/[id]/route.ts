@@ -5,6 +5,8 @@ import { prisma } from "@/lib/prisma";
 import { validateHourMeterUpdate } from "@/lib/maintenance";
 import { findMachineConflict, rateFor, requestedMachineIds } from "@/lib/job-machines";
 import { parseDay, requestTimeZone } from "@/lib/dates";
+import { jobCrewInclude } from "@/lib/crew";
+import { jobDays, saveCrewHours, saveJobCrew } from "@/lib/crew-db";
 
 const STATUSES = ["Scheduled", "In Progress", "Completed"];
 
@@ -126,7 +128,12 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     meterUpdates.push({ id: mid, hourMeter: next });
   }
 
+  let crewError: string | null = null;
   const updated = await prisma.$transaction(async (tx) => {
+    crewError = await saveJobCrew(tx, orgId, id, body.crew);
+    // Crew hours can be corrected on a completed job, like machine hours.
+    if (!crewError && wasCompleted && !reopened) crewError = await saveCrewHours(tx, id, body.crewHours, jobDays(start, end));
+    if (crewError) throw new Error("crew");
     await tx.jobMachine.deleteMany({ where: { jobId: id, equipmentId: { notIn: extras.map((m) => m.id) } } });
     for (const m of extras) {
       const prev = existingExtras[m.id];
@@ -154,11 +161,12 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         notes: body.notes || null,
         ...usage,
       },
-      include: { customer: true, equipment: true, machines: { include: { equipment: true } }, invoice: { select: { id: true, number: true, status: true } } },
+      include: { customer: true, equipment: true, machines: { include: { equipment: true } }, invoice: { select: { id: true, number: true, status: true } }, ...jobCrewInclude },
     });
-  });
+  }).catch((e) => { if (crewError) return null; throw e; });
+  if (!updated) return NextResponse.json({ error: crewError }, { status: 400 });
 
-  const invoiceNote = wasCompleted && job.invoice && (Object.keys(usage).length || Object.keys(extraHours).length)
+  const invoiceNote = wasCompleted && job.invoice && (Object.keys(usage).length || Object.keys(extraHours).length || Array.isArray(body.crewHours))
     ? `Saved. Invoice ${job.invoice.number} was not changed; edit it on the Invoices page if the amounts should change.`
     : undefined;
   return NextResponse.json({ ...updated, notice: invoiceNote });

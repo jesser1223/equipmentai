@@ -69,6 +69,7 @@ model Organization {
   agreements     AgreementAcceptance[]
   aiConversations AiConversation[]
   aiUsage        AiUsage[]
+  employees      Employee[]
 }
 
 model AuditLog {
@@ -88,6 +89,9 @@ model User {
   email          String   @unique
   passwordHash   String
   tokenVersion   Int      @default(0)
+  /// "admin" (full company access) or "crew" (an employee: sees only their own jobs and logs hours).
+  role           String   @default("admin")
+  employee       Employee?
   organizationId String
   organization   Organization @relation(fields: [organizationId], references: [id])
   resetTokens    PasswordResetToken[]
@@ -422,6 +426,7 @@ model Job {
   equipment   Equipment? @relation(fields: [equipmentId], references: [id])
   invoice     Invoice?
   machines    JobMachine[]
+  crew        JobCrew[]
 }
 
 /// Extra machines on a job, beyond the main one in Job.equipmentId.
@@ -547,4 +552,52 @@ model StripeEvent {
   processedAt DateTime @default(now())
   organizationId String?
   organization   Organization? @relation(fields: [organizationId], references: [id])
+}
+
+/// A person who works for the company. Charge rate is billed to customers per hour; wage is what the company pays them.
+model Employee {
+  id             String   @id @default(cuid())
+  name           String
+  title          String?  // e.g. Operator, Labourer, Foreman
+  phone          String?
+  email          String?
+  chargeRate     Float    @default(0)
+  wage           Float    @default(0)
+  /// Operators whose time is already in the machine rate: not billed separately by default.
+  includedByDefault Boolean @default(false)
+  active         Boolean  @default(true)
+  notes          String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organizationId String
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  /// Their crew login, if they've been invited.
+  userId         String?  @unique
+  user           User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  jobs           JobCrew[]
+
+  @@index([organizationId])
+}
+
+/// Someone on a job's crew, with the rates agreed when they were added and the hours they worked.
+model JobCrew {
+  id          String   @id @default(cuid())
+  chargeRate  Float    @default(0)
+  wage        Float    @default(0)
+  /// Their time is already covered by the machine rate, so it isn't billed as labour.
+  included    Boolean  @default(false)
+  hours       Float?
+  /// Set when the employee logs their own hours from the crew app.
+  hoursLoggedAt DateTime?
+  crewNote    String?
+  createdAt   DateTime @default(now())
+
+  jobId       String
+  job         Job      @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  employeeId  String
+  employee    Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+
+  @@unique([jobId, employeeId])
+  @@index([employeeId])
 }

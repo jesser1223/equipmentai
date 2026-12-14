@@ -9,6 +9,7 @@ import {
   findMentions, formatClock, formatDay, formatMoney, localDayOf, mentionedName, newCustomerName, pickMention, readItems, todayIn, zonedTime,
 } from "@/lib/assistant-nlu";
 import { calculateJobCharges } from "@/lib/job-billing";
+import { crewOf, jobCrewInclude, labourCharges } from "@/lib/crew";
 import { invoiceTotals } from "@/lib/invoice-calc";
 import { computeServiceStatus } from "@/lib/maintenance";
 import { allocateInvoiceNumber, allocateQuoteNumber } from "@/lib/numbering";
@@ -548,8 +549,10 @@ async function plan(env: Env, recs: Records, ctx: AgentContext, draft: Draft): P
     case "complete_job": {
       const j = await needJob(env, recs, draft, scratch, "open");
       if (j) return j.kind === "ask" ? ask("job", j.reply, j.options) : { result: { reply: j.reply, links: j.links, options: j.options }, context: { ...ctx, draft: undefined } };
-      const job = await prisma.job.findFirst({ where: { id: draft.jobId, organizationId: env.orgId }, include: { customer: true, equipment: true, invoice: true, machines: { include: { equipment: true }, orderBy: { createdAt: "asc" } } } });
+      const job = await prisma.job.findFirst({ where: { id: draft.jobId, organizationId: env.orgId }, include: { customer: true, equipment: true, invoice: true, machines: { include: { equipment: true }, orderBy: { createdAt: "asc" } }, ...jobCrewInclude } });
       if (!job) return { result: { reply: "I couldn't find that job any more." }, context: { ...ctx, draft: undefined } };
+      const crewGap = crewNeedsHours(job);
+      if (crewGap) return { result: { reply: crewGap, links: [{ label: "Finish it on the Schedule", href: `/schedule?finish=${job.id}` }] }, context: { ...ctx, draft: undefined } };
       if (scratch._ambiguousItems) return ask("machine", "Which one do you mean?", itemOptions(recs, scratch._ambiguousItems));
       // Machines booked on the job beyond the main one each need their hours too.
       const booked = machinesOf(job).filter((m) => !m.primary);
@@ -633,9 +636,11 @@ async function plan(env: Env, recs: Records, ctx: AgentContext, draft: Draft): P
     case "create_invoice": {
       const j = await needJob(env, recs, draft, scratch, "completed");
       if (j) return j.kind === "ask" ? ask("job", j.reply, j.options) : { result: { reply: j.reply, links: j.links, options: j.options }, context: { ...ctx, draft: undefined } };
-      const job = await prisma.job.findFirst({ where: { id: draft.jobId, organizationId: env.orgId }, include: { customer: true, equipment: true, invoice: true, machines: { include: { equipment: true }, orderBy: { createdAt: "asc" } } } });
+      const job = await prisma.job.findFirst({ where: { id: draft.jobId, organizationId: env.orgId }, include: { customer: true, equipment: true, invoice: true, machines: { include: { equipment: true }, orderBy: { createdAt: "asc" } }, ...jobCrewInclude } });
       if (!job) return { result: { reply: "I couldn't find that job any more." }, context: { ...ctx, draft: undefined } };
       if (job.invoice) return { result: { reply: `"${job.title}" already has invoice ${job.invoice.number}.`, links: [{ label: "Open Invoices", href: "/invoices" }] }, context: { ...ctx, draft: undefined } };
+      const crewGapInv = crewNeedsHours(job);
+      if (crewGapInv) return { result: { reply: crewGapInv, links: [{ label: "Open Schedule", href: "/schedule" }] }, context: { ...ctx, draft: undefined } };
       const anyUsage = !!job.actualHours || job.machines.some((m) => (m.hours || 0) > 0) || (Array.isArray(job.attachmentUsage) && (job.attachmentUsage as any[]).some((a) => Number(a.hours ?? a.quantity) > 0));
       if (!anyUsage) return { result: { reply: `"${job.title}" has no worked hours saved. Tell me "finish the ${job.customer.name} job, we worked 8 hours" or update it on the Schedule page.` }, context: { ...ctx, draft: undefined } };
       const rate = job.quotedEquipmentRate ?? (job.equipment?.hourlyRate || 0);
@@ -904,7 +909,7 @@ async function execute(env: Env, tool: string, p: any): Promise<{ ok: true; repl
       return { ok: true, reply: `Quote ${quote.number} is now a scheduled job for ${quote.customer.name}.`, links: [{ label: "Open Schedule", href: "/schedule" }], data: { jobId: job.id } };
     }
     case "complete_job": {
-      const job = await prisma.job.findFirst({ where: { id: p.jobId, organizationId: orgId }, include: { customer: true, equipment: true, invoice: true, machines: true } });
+      const job = await prisma.job.findFirst({ where: { id: p.jobId, organizationId: orgId }, include: { customer: true, equipment: true, invoice: true, machines: true, ...jobCrewInclude } });
       if (!job) return { ok: false, reply: "That job no longer exists." };
       if (job.status === "Completed") return { ok: false, reply: "That job is already completed." };
       const hours = Number(p.hours) || 0;
@@ -962,7 +967,7 @@ async function execute(env: Env, tool: string, p: any): Promise<{ ok: true; repl
     }
 
     case "create_invoice": {
-      const job = await prisma.job.findFirst({ where: { id: p.jobId, organizationId: orgId }, include: { customer: true, equipment: true, invoice: true, machines: { include: { equipment: true }, orderBy: { createdAt: "asc" } } } });
+      const job = await prisma.job.findFirst({ where: { id: p.jobId, organizationId: orgId }, include: { customer: true, equipment: true, invoice: true, machines: { include: { equipment: true }, orderBy: { createdAt: "asc" } }, ...jobCrewInclude } });
       if (!job) return { ok: false, reply: "That job no longer exists." };
       if (job.invoice) return { ok: false, reply: `That job already has invoice ${job.invoice.number}.` };
       const rate = job.quotedEquipmentRate ?? (job.equipment?.hourlyRate || 0);
@@ -984,8 +989,15 @@ async function execute(env: Env, tool: string, p: any): Promise<{ ok: true; repl
 type JobAttachment = { id: string; name: string; rate: number; hours: number; fromQuote?: boolean; equipmentId?: string | null };
 type JobExtraMachine = { id: string; name: string; unit?: string | null; rate: number; hours: number; booked?: boolean };
 
+/** Crew billed as labour need their hours before the job can be priced. Returns what to tell the user, or null. */
+function crewNeedsHours(job: Parameters<typeof crewOf>[0]) {
+  const { missing } = labourCharges(crewOf(job));
+  if (!missing.length) return null;
+  return `I can't price this yet: ${missing.join(" and ")} ${missing.length > 1 || missing[0].endsWith("hours") ? "aren't" : "isn't"} entered. Finish the job on the Schedule page so you can enter everyone's hours, or mark them as included in the machine rate.`;
+}
+
 function jobCharges(
-  job: { equipment: { name: string; unitNumber: string } | null; attachmentUsage: unknown; fuelCost: number | null },
+  job: { equipment: { name: string; unitNumber: string } | null; attachmentUsage: unknown; fuelCost: number | null; crew?: Parameters<typeof crewOf>[0]["crew"] },
   rate: number, hours: number, taxRate: number, attachmentsOverride?: JobAttachment[], extras: JobExtraMachine[] = [],
 ) {
   const attachments = attachmentsOverride
@@ -996,6 +1008,7 @@ function jobCharges(
   return calculateJobCharges({
     equipmentName: job.equipment?.name, equipmentUnit: job.equipment?.unitNumber, equipmentRate: rate,
     actualHours: hours, attachments, extraMachines: extras.map((e) => ({ name: e.name, unit: e.unit, rate: e.rate, hours: e.hours })),
+    labour: labourCharges(crewOf(job)).labour,
     fuelCost: job.fuelCost, taxRate,
   });
 }

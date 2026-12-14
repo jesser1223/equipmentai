@@ -15,12 +15,24 @@ export default auth((req) => {
     // Company logos: public so they show in emailed invoices and quotes. The route serves images only.
     || path.startsWith("/api/logo/");
   const isOwner = !!(req.auth?.user as any)?.isOwner;
+  const isCrew = (req.auth?.user as any)?.role === "crew";
 
   if (!isLoggedIn && !isPublic) {
     return NextResponse.redirect(new URL("/login", req.nextUrl));
   }
 
   if (isLoggedIn && (path.startsWith("/login") || path.startsWith("/signup"))) {
+    return NextResponse.redirect(new URL(isCrew ? "/crew" : "/dashboard", req.nextUrl));
+  }
+
+  // Crew logins (employees) only get the crew app: their own jobs and hours. Everything else is closed to them,
+  // and the company APIs check this again on the server.
+  if (isLoggedIn && isCrew && !isPublic && !(path === "/crew" || path.startsWith("/crew/") || path.startsWith("/api/crew/"))) {
+    if (path.startsWith("/api/")) return NextResponse.json({ error: "Your crew login can only see your own jobs." }, { status: 403 });
+    return NextResponse.redirect(new URL("/crew", req.nextUrl));
+  }
+  if (isLoggedIn && !isCrew && (path === "/crew" || path.startsWith("/crew/") || path.startsWith("/api/crew/"))) {
+    if (path.startsWith("/api/")) return NextResponse.json({ error: "This is for crew logins." }, { status: 403 });
     return NextResponse.redirect(new URL("/dashboard", req.nextUrl));
   }
 

@@ -6,7 +6,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOut, useSession } from "next-auth/react";
 import {
-  BarChart3, Calendar, CalendarPlus, ClipboardList, FilePlus2, FileText, LayoutDashboard, LogOut, Menu, Moon, Package, Plus,
+  BarChart3, Calendar, HardHat, CalendarPlus, ClipboardList, FilePlus2, FileText, LayoutDashboard, LogOut, Menu, Moon, Package, Plus,
   Quote, Receipt, Settings, ShieldCheck, Sparkles, Sun, Truck, UserPlus, Users, X, type LucideIcon,
 } from "lucide-react";
 import { rememberTimeZone } from "@/lib/day-input";
@@ -23,6 +23,7 @@ const SECTIONS: { title?: string; items: NavItem[] }[] = [
   { title: "Operations", items: [
     { href: "/schedule", label: "Schedule", icon: Calendar, count: "schedule" },
     { href: "/equipment", label: "Equipment", icon: Truck },
+    { href: "/employees", label: "Employees", icon: HardHat },
     { href: "/maintenance", label: "Maintenance", icon: ClipboardList, count: "maintenance" },
     { href: "/utilization", label: "Utilization", icon: BarChart3 },
   ] },
@@ -45,6 +46,7 @@ const CREATE: NavItem[] = [
   { href: "/quotes?new=1", label: "Quote", icon: FilePlus2 },
   { href: "/customers?new=1", label: "Customer", icon: UserPlus },
   { href: "/equipment?new=1", label: "Machine", icon: Truck },
+  { href: "/employees?new=1", label: "Employee", icon: HardHat },
 ];
 
 /** What each badge means, for its tooltip and screen readers. Invoices and service are warnings; jobs today is neutral. */
@@ -60,7 +62,7 @@ const TONE = {
 };
 
 const TITLES: Record<string, string> = {
-  dashboard: "Dashboard", assistant: "AI Assistant", schedule: "Schedule", equipment: "Equipment", maintenance: "Maintenance",
+  dashboard: "Dashboard", assistant: "AI Assistant", schedule: "Schedule", equipment: "Equipment", employees: "Employees", maintenance: "Maintenance",
   utilization: "Utilization", customers: "Customers", quotes: "Quotes", invoices: "Invoices", supplies: "Supplies",
   settings: "Company settings", billing: "Plan & billing", admin: "Companies",
 };
